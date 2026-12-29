@@ -1,0 +1,75 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "fdc-audit"
+version = "1.2.1"
+description = "Cross-platform Full-Application Audit, White-Box Security & Assisted Code-Editing MCP Server + CLI (Anti-Hallucination, Cryptographic Anti-Skip Gate, Coverage Ledger, CycloneDX SBOM, SARIF v2.1.0, PRR)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "FDC (fdcprogramer)" }]
+keywords = [
+    "mcp",
+    "audit",
+    "security",
+    "sast",
+    "sbom",
+    "sarif",
+    "cyclonedx",
+    "wcag",
+    "code-quality",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = [
+    "mcp>=2.4.0,<3.0.0",
+    "pydantic>=2.10.0,<3.0.0",
+    "httpx>=0.27.0,<1.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/fdcprogramer/FDC-audit-MCP"
+Repository = "https://github.com/fdcprogramer/FDC-audit-MCP.git"
+Issues = "https://github.com/fdcprogramer/FDC-audit-MCP/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+fdc-audit = "fdc_audit_mcp.cli:main"
+fdc-audit-mcp = "fdc_audit_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fdc_audit_mcp"]
+artifacts = ["src/fdc_audit_mcp/data/**"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["referencias/**", ".venv/**", ".audit-runs/**", ".fdc-audit/**", "revision_completa_*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [".venv", ".audit-runs", ".fdc-audit", "referencias", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
