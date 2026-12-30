@@ -12,3 +12,8 @@ MITRE CWE (cwe.json)
 OWASP Web Security Testing Guide (wstg.json)
   Copyright © OWASP Foundation. Licensed under CC-BY-SA-4.0.
   Source: https://owasp.org/www-project-web-security-testing-guide/
+
+MITRE ATT&CK Enterprise (attack.json)
+  Copyright © The MITRE Corporation. Reproduced and distributed with the
+  permission of The MITRE Corporation.
+  Source: https://github.com/mitre-attack/attack-stix-data

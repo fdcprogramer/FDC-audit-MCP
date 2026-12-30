@@ -315,12 +315,24 @@ def parse_gomod_requires(text: str) -> list[tuple[str, str]]:
 
 
 def resolve_audit_dir(repo_root: Path, audit_dir: str = ".fdc-audit") -> Path:
-    """Resolve audit_dir: absolute paths are honored as-is; relative paths are confined inside repo_root."""
+    """Resolve audit_dir: absolute paths are honored as-is (rejecting null bytes/symlinks); relative paths are confined inside repo_root."""
     raw = (audit_dir or ".fdc-audit").strip() or ".fdc-audit"
+    if "\x00" in raw:
+        raise ValueError("Invalid null byte in audit_dir.")
     p = Path(raw)
     if p.is_absolute():
+        if p.is_symlink() or any(parent.is_symlink() for parent in p.parents):
+            raise ValueError(f"audit_dir cannot be a symlink: {audit_dir}")
         return p.resolve()
-    return resolve_confined_path(repo_root.resolve(), raw)
+    root = repo_root.resolve()
+    cur = root
+    for part in Path(raw.replace("\\", "/")).parts:
+        if part in ("", "."):
+            continue
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"audit_dir cannot be a symlink: {audit_dir}")
+    return resolve_confined_path(root, raw)
 
 
 def _read_gitignored_top_dirs(root: Path) -> set[str]:
@@ -356,8 +368,16 @@ def iter_repo_files(
     root = repo_root.resolve()
     scope_tuple = normalize_str_tuple(scope)
     excl_tuple = normalize_str_tuple(exclude)
-    scope_norm = [clean_rel_posix(s).rstrip("/") for s in scope_tuple if s.strip() and s.strip() != "."]
-    excl_norm = [clean_rel_posix(e).rstrip("/") for e in excl_tuple if e.strip()]
+    scope_norm = [
+        cleaned
+        for s in scope_tuple
+        if (cleaned := clean_rel_posix(s).rstrip("/")) and cleaned != "."
+    ]
+    excl_norm = [
+        cleaned
+        for e in excl_tuple
+        if (cleaned := clean_rel_posix(e).rstrip("/"))
+    ]
     gitignored_dirs = _read_gitignored_top_dirs(root)
 
     files: list[Path] = []
@@ -576,7 +596,7 @@ def collect_environment_doctor(cwd: Path | None = None) -> dict[str, Any]:
         },
         "offline_taxonomies": {
             **tax,
-            "healthy": tax["cwe_entries"] > 0 and tax["wstg_entries"] > 0,
+            "healthy": tax["cwe_entries"] > 0 and tax["wstg_entries"] > 0 and tax["attack_entries"] > 0,
         },
         "scanners_available": available_count,
         "scanners_total": len(scanners),

@@ -25,6 +25,7 @@ EXPECTED_16_TOOLS = {
     "audit_clean_code_and_perf",
     "audit_polyglot_and_concurrency",
     "audit_security_whitebox",
+    "audit_security_redteam",
     "audit_primitives_and_chains",
     "audit_frontend_uiux",
     "audit_functional_integrity",
@@ -89,7 +90,7 @@ def test_01_mcp_schema_16_tools_descriptions_enums_annotations_and_manifest_prot
 
         ann = tool.annotations
         assert ann is not None, f"Tool {name} missing ToolAnnotations"
-        expected_open_world = name in {"audit_security_whitebox", "audit_inspect_vps_and_manifest"}
+        expected_open_world = name in {"audit_security_whitebox", "audit_security_redteam", "audit_inspect_vps_and_manifest"}
         assert bool(ann.open_world_hint) is expected_open_world, (
             f"Tool {name} openWorldHint={ann.open_world_hint}, expected {expected_open_world}"
         )
@@ -392,8 +393,8 @@ def test_07_deliverables_marks_missing_pillars_as_untested_surface(tmp_path: Pat
 def test_08_version_single_source_matches_pyproject_and_server_instructions() -> None:
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     pyproject_ver = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]["version"]
-    assert pyproject_ver == "1.2.2"
-    assert fdc_audit_mcp.__version__ == "1.2.2"
+    assert pyproject_ver == "1.2.3"
+    assert fdc_audit_mcp.__version__ == "1.2.3"
     assert fdc_audit_mcp.__version__ == pyproject_ver
     assert f"v{fdc_audit_mcp.__version__}" in server.SERVER_INSTRUCTIONS
     assert f"v{fdc_audit_mcp.__version__}" in (server.mcp.instructions or "")

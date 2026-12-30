@@ -272,19 +272,87 @@ def _scan_python_ast_security(
             }
         )
 
+    # Track ImportFrom aliases (e.g. `from subprocess import run`, `from pickle import loads`)
+    imported_from: dict[str, tuple[str, str]] = {}
+    tar_vars: set[str] = set()
     for node in ast.walk(tree):
-        # Domain 10: Builtin eval/exec (NEVER Qt obj.exec()), pickle/marshal, unsafe yaml.load, subprocess(..., shell=True)
+        if isinstance(node, ast.ImportFrom) and node.module:
+            top_mod = node.module.split(".")[0]
+            for alias in node.names:
+                if alias.name != "*":
+                    imported_from[alias.asname or alias.name] = (top_mod, alias.name)
+        elif isinstance(node, ast.With):
+            for item in node.items:
+                if (
+                    isinstance(item.context_expr, ast.Call)
+                    and isinstance(item.context_expr.func, ast.Attribute)
+                    and isinstance(item.context_expr.func.value, ast.Name)
+                    and item.context_expr.func.value.id == "tarfile"
+                    and item.context_expr.func.attr == "open"
+                    and isinstance(item.optional_vars, ast.Name)
+                ):
+                    tar_vars.add(item.optional_vars.id)
+
+    for node in ast.walk(tree):
+        # Domain 10: Builtin eval/exec (NEVER Qt obj.exec()), pickle/marshal, unsafe yaml.load, subprocess(..., shell=True), TLS verify=False, mktemp, tar extractall
         if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name) and node.func.id in {"eval", "exec"}:
-                add_hit(
-                    "10_memory_binary_deser",
-                    "CWE-502",
-                    8.8,
-                    node.lineno,
-                    f"Builtin {node.func.id}() dynamic code execution.",
-                )
+            resolved_mod_attr: tuple[str, str] | None = None
+            if isinstance(node.func, ast.Name):
+                if node.func.id in {"eval", "exec"}:
+                    add_hit(
+                        "10_memory_binary_deser",
+                        "CWE-502",
+                        8.8,
+                        node.lineno,
+                        f"Builtin {node.func.id}() dynamic code execution.",
+                    )
+                    continue
+                resolved_mod_attr = imported_from.get(node.func.id)
             elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-                mod, attr = node.func.value.id, node.func.attr
+                resolved_mod_attr = (node.func.value.id, node.func.attr)
+
+            # Check verify=False on HTTP clients (requests/httpx)
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {
+                "get",
+                "post",
+                "put",
+                "patch",
+                "delete",
+                "head",
+                "request",
+                "Client",
+                "AsyncClient",
+            }:
+                if any(
+                    kw.arg == "verify" and isinstance(kw.value, ast.Constant) and kw.value.value is False
+                    for kw in node.keywords
+                ):
+                    add_hit(
+                        "1_web_auth_oauth_jwt",
+                        "CWE-295",
+                        7.4,
+                        node.lineno,
+                        "TLS certificate verification disabled (verify=False).",
+                    )
+
+            # Check tarfile extractall without filter=
+            if (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "extractall"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id in tar_vars
+            ):
+                if not any(kw.arg == "filter" for kw in node.keywords):
+                    add_hit(
+                        "10_memory_binary_deser",
+                        "CWE-22",
+                        7.5,
+                        node.lineno,
+                        "tarfile.extractall() called without explicit filter='data' (TarSlip path traversal risk).",
+                    )
+
+            if resolved_mod_attr is not None:
+                mod, attr = resolved_mod_attr
                 if mod in {"pickle", "marshal"} and attr in {"load", "loads"}:
                     add_hit(
                         "10_memory_binary_deser",
@@ -322,6 +390,22 @@ def _scan_python_ast_security(
                             node.lineno,
                             f"Command injection risk: subprocess.{attr}(..., shell=True).",
                         )
+                elif mod == "ssl" and attr == "_create_unverified_context":
+                    add_hit(
+                        "1_web_auth_oauth_jwt",
+                        "CWE-295",
+                        7.4,
+                        node.lineno,
+                        "Unverified SSL/TLS context created via ssl._create_unverified_context().",
+                    )
+                elif mod == "tempfile" and attr == "mktemp":
+                    add_hit(
+                        "9_local_ipc_desktop",
+                        "CWE-377",
+                        6.5,
+                        node.lineno,
+                        "Insecure temporary file creation via tempfile.mktemp() (TOCTOU race condition).",
+                    )
                 elif mod == "jwt" and attr == "decode":
                     for kw in node.keywords:
                         if kw.arg == "options" and isinstance(kw.value, ast.Dict):

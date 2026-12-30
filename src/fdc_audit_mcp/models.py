@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -185,13 +185,58 @@ def normalize_str_tuple(val: Any) -> Any:
             try:
                 parsed = json.loads(s)
                 if isinstance(parsed, list):
-                    return tuple(str(x).strip() for x in parsed if x is not None and str(x).strip())
+                    return tuple(
+                        str(x).strip()
+                        for x in parsed
+                        if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+                    )
             except (json.JSONDecodeError, ValueError):
                 pass
         return (s,)
     if isinstance(val, (Sequence, set, frozenset)):
-        return tuple(str(x).strip() for x in val if x is not None and str(x).strip())
+        return tuple(
+            str(x).strip()
+            for x in val
+            if isinstance(x, (str, int, float)) and not isinstance(x, bool) and str(x).strip()
+        )
     return val
+
+
+def normalize_headers_dict(val: Any) -> Any:
+    """Normalize None, JSON object strings, or mappings into a clean dict[str, str], rejecting CR/LF injection."""
+    if val is None or val == "":
+        return {}
+    raw_map: Mapping[Any, Any] | None = None
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return {}
+        if s.startswith("{") and s.endswith("}"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    raw_map = parsed
+            except (json.JSONDecodeError, ValueError):
+                return val
+        else:
+            return val
+    elif isinstance(val, Mapping):
+        raw_map = val
+    else:
+        return val
+
+    cleaned: dict[str, str] = {}
+    for k, v in raw_map.items():
+        if k is None or v is None:
+            continue
+        ks = str(k).strip()
+        vs = str(v).strip()
+        if not ks:
+            continue
+        if "\r" in ks or "\n" in ks or "\r" in vs or "\n" in vs:
+            raise ValueError("Invalid CR/LF control character in HTTP header.")
+        cleaned[ks] = vs
+    return cleaned
 
 
 class Verdict(StrEnum):
@@ -267,6 +312,8 @@ class FindingRecord:
     cwe_id: str = ""
     cwe_name: str = ""
     wstg_id: str = ""
+    attack_id: str = ""
+    attack_name: str = ""
     cvss_base: float | None = None
     cvss_adjusted: float | None = None
     cvss_vector: str = ""
@@ -277,6 +324,7 @@ class FindingRecord:
     prove_it_test: str = ""
     test_framework: str = ""
     verification_token_hash: str = ""
+    traffic_receipts: list[dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: utc_now_iso())
     status: str = "open"  # open | fixed | refuted
 
@@ -508,6 +556,20 @@ class FunctionalIntegrityOutput(TypedDict, total=False):
     test_execution: dict[str, Any]
 
 
+class RedTeamOutput(TypedDict, total=False):
+    files_analyzed: int
+    mode: str
+    attack_surface: dict[str, Any]
+    client_side_auth_gate_bypasses: list[dict[str, Any]]
+    adversarial_vectors_count: int
+    adversarial_vectors: list[dict[str, Any]]
+    attack_chains: list[dict[str, Any]]
+    reproduction_harnesses: list[dict[str, Any]]
+    live_http_probes: dict[str, Any]
+    traffic_evidence_file: str
+    scope_gate: dict[str, Any]
+
+
 def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -515,7 +577,7 @@ def utc_now_iso() -> str:
 _DATA_DIR = Path(__file__).resolve().parent / "data"
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def _load_taxonomy(filename: str) -> dict[str, dict[str, Any]]:
     path = _DATA_DIR / filename
     if not path.is_file():
@@ -534,6 +596,7 @@ def taxonomy_counts() -> dict[str, int]:
     return {
         "cwe_entries": len(_load_taxonomy("cwe.json")),
         "wstg_entries": len(_load_taxonomy("wstg.json")),
+        "attack_entries": len(_load_taxonomy("attack.json")),
     }
 
 
@@ -542,7 +605,9 @@ def lookup_cwe(cwe_id: str) -> dict[str, Any] | None:
         return None
     norm = cwe_id.strip().upper()
     if norm.isdigit():
-        norm = f"CWE-{norm}"
+        norm = f"CWE-{int(norm)}"
+    elif norm.startswith("CWE-") and norm[4:].isdigit():
+        norm = f"CWE-{int(norm[4:])}"
     return _load_taxonomy("cwe.json").get(norm)
 
 
@@ -552,12 +617,20 @@ def lookup_wstg(wstg_id: str) -> dict[str, Any] | None:
     return _load_taxonomy("wstg.json").get(wstg_id.strip().upper())
 
 
+def lookup_attack(attack_id: str) -> dict[str, Any] | None:
+    if not attack_id:
+        return None
+    return _load_taxonomy("attack.json").get(attack_id.strip().upper())
+
+
 def compute_adjusted_cvss(
     base_score: float,
     exposure: str = "internal",
     asset_criticality: str = "medium",
 ) -> dict[str, Any]:
     """Compute CVSS v3.1 score adjusted by exposure surface and asset criticality."""
+    if isinstance(base_score, bool):
+        raise ValueError("base_score must be a numeric float, not bool.")
     base = max(0.0, min(10.0, float(base_score)))
     exp_factors = {
         "public": 1.15,

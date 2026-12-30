@@ -587,7 +587,7 @@ def test_stdio_mcp_protocol_annotations_prompts_resources_and_cli(tmp_path: Path
         proc.stdin.flush()
         list_resp = json.loads(proc.stdout.readline())
         tools = list_resp["result"]["tools"]
-        assert len(tools) == 17
+        assert len(tools) == 18
         for t in tools:
             assert t.get("annotations") is not None, f"Missing ToolAnnotations on {t['name']}"
             assert "readOnlyHint" in t["annotations"]
@@ -600,6 +600,7 @@ def test_stdio_mcp_protocol_annotations_prompts_resources_and_cli(tmp_path: Path
             "auditoria_completa_convergente",
             "auditoria_rapida_diff",
             "pentesting_caja_blanca",
+            "pentesting_red_team",
             "certificar_despliegue_vps",
         }.issubset(prompt_names)
 

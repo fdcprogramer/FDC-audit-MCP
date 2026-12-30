@@ -1,4 +1,4 @@
-"""FDC Audit MCP Server — 16 Annotated Typed Tools, 5 Resources & 4 Guided Prompts over Clean Stdio JSON-RPC."""
+"""FDC Audit MCP Server — 18 Annotated Typed Tools, 5 Resources & 5 Guided Prompts over Clean Stdio JSON-RPC."""
 
 from __future__ import annotations
 
@@ -54,6 +54,7 @@ from .models import (
     PrimitivesActionLiteral,
     PrimitivesOutput,
     RecordFindingOutput,
+    RedTeamOutput,
     ReportLanguage,
     SbomOutput,
     SecurityWhiteboxOutput,
@@ -65,6 +66,7 @@ from .models import (
     normalize_asset_criticality,
     normalize_convergence_action,
     normalize_exposure,
+    normalize_headers_dict,
     normalize_report_language,
     normalize_severity,
     normalize_str_tuple,
@@ -75,11 +77,12 @@ from .polyglot_contracts import analyze_polyglot_and_concurrency
 from .recon_sbom import generate_cyclonedx_sbom, scan_architecture_and_entrypoints
 from .reporting import generate_all_deliverables
 from .safe_exec import collect_environment_doctor, resolve_audit_dir
+from .security_redteam import analyze_security_redteam
 from .security_whitebox import analyze_security_whitebox, manage_primitives_and_chains
 
 SERVER_INSTRUCTIONS = (
     f"FDC Audit (`fdc-audit` v{__version__}) es un servidor MCP multiplataforma en Python puro para auditoría "
-    "integral de aplicaciones (8 pilares), ciberseguridad de caja blanca y edición asistida segura de código.\n\n"
+    "integral de aplicaciones, ciberseguridad de caja blanca y Red Team autorizado, integridad funcional y edición asistida segura.\n\n"
     "Principios obligatorios al usar estas herramientas:\n"
     "1. Ejecución determinista previa al razonamiento: ejecuta los analizadores en disco antes de emitir "
     "conclusiones sobre el código. Todos los analizadores usan `audit_dir='.fdc-audit'` por defecto y registran "
@@ -96,17 +99,18 @@ SERVER_INSTRUCTIONS = (
     "4. Convergencia física anti-trampa y protección de manifiesto: `audit_convergence_block` comprueba que el "
     "SHA-256 en disco cambió y corre `floor_guard` antes de cerrar hallazgos P0/P1; `audit_inspect_vps_and_manifest` "
     "usa `manifest_action='skip'` por defecto para no sobrescribir manifiestos previos.\n"
-    "5. Integridad funcional (anti-rotura de botones, comandos y funciones truncadas): ejecuta "
-    "`audit_functional_integrity` (con `run_project_tests=True` cuando desees validar la suite real) para "
-    "detectar botones/acciones sin handler, slots rotos o con aridad incompatible, funciones truncadas/huecas, "
-    "comandos/atajos desconectados (incluido KGlobalAccel), entrypoints/imports rotos y regresiones frente a `HEAD`.\n"
+    "5. Integridad funcional y Red Team autorizado: ejecuta `audit_functional_integrity` (con `run_project_tests=True` "
+    "cuando desees validar la suite real) para detectar botones/acciones sin handler, slots rotos o con aridad incompatible, "
+    "funciones truncadas/huecas, comandos/atajos desconectados (incluido KGlobalAccel), entrypoints/imports rotos y "
+    "regresiones frente a `HEAD`; usa `audit_security_redteam` para análisis adversarial grey-box, cadenas MITRE ATT&CK y "
+    "sondeos HTTP/API autorizados y acotados con evidencia SHA-256.\n"
     "6. Edición asistida segura y recursos bajo demanda: usa `edit_assisted_guardrails(mode='preflight')` antes de "
     "editar, `mode='floor_guard'` después de editar, y consulta `audit://ledger/summary`, `audit://findings/open` "
     "y `audit://env/tools-status` para estado compacto sin saturar la ventana de contexto."
 )
 
 # Reusable official MCP ToolAnnotations profiles
-# open_world_hint=True ONLY on audit_security_whitebox (optional OSV) and audit_inspect_vps_and_manifest (optional target_url).
+# open_world_hint=True ONLY on audit_security_whitebox (optional OSV), audit_security_redteam (optional authorized target_base_url), and audit_inspect_vps_and_manifest (optional target_url).
 _READ_ONLY_LOCAL = ToolAnnotations(
     read_only_hint=True,
     destructive_hint=False,
@@ -174,10 +178,11 @@ def _resolve_active_context() -> tuple[Path | None, Path]:
 try:
     mcp = _BaseMCP(
         "fdc-audit",
-        title="FDC Audit — Full-Application Audit, White-Box Security & Assisted Editing",
+        title="FDC Audit — Full-Application Audit, White-Box & Red-Team Security, Functional Integrity & Assisted Editing",
         description=(
-            "Cross-platform MCP server for 8-pillar full-application audits, cryptographic anti-hallucination "
-            "verification, CycloneDX v1.5 SBOM, SARIF v2.1.0, PRR runbooks, and assisted code-editing guardrails."
+            "Cross-platform MCP server for 9-pillar full-application audits, cryptographic anti-hallucination "
+            "verification, authorized Red Team assessment, functional integrity, CycloneDX v1.5 SBOM, SARIF v2.1.0, "
+            "PRR runbooks, and assisted code-editing guardrails."
         ),
         instructions=SERVER_INSTRUCTIONS,
         version=__version__,
@@ -383,6 +388,12 @@ def audit_record_finding(
     disprove_notes: Annotated[str, Field(description="Optional notes documenting the adversarial Disprove Pass analysis.")] = "",
     cwe_id: Annotated[str, Field(description="Optional MITRE CWE identifier (e.g. 'CWE-89').")] = "",
     wstg_id: Annotated[str, Field(description="Optional OWASP WSTG identifier (e.g. 'WSTG-INPV-05').")] = "",
+    attack_id: Annotated[str, Field(description="Optional MITRE ATT&CK technique identifier (e.g. 'T1190').")] = "",
+    traffic_evidence_ids: Annotated[
+        tuple[str, ...],
+        BeforeValidator(normalize_str_tuple),
+        Field(description="Optional Red Team HTTP traffic receipt IDs (e.g. ['RT-EV-002']) verified fail-closed against <audit_dir>/redteam-traffic-evidence.json."),
+    ] = (),
     cvss_base: Annotated[float | None, Field(description="Optional base CVSS v3.1 score (0.0 to 10.0) for context-adjusted prioritization.")] = None,
     exposure: Annotated[
         ExposureLiteral,
@@ -426,6 +437,8 @@ def audit_record_finding(
         disprove_notes=disprove_notes,
         cwe_id=cwe_id,
         wstg_id=wstg_id,
+        attack_id=attack_id,
+        traffic_evidence_ids=traffic_evidence_ids,
         cvss_base=cvss_base,
         exposure=exposure,
         asset_criticality=asset_criticality,
@@ -645,6 +658,115 @@ def audit_security_whitebox(
         + len(res.get("secrets_git_history") or []),
     )
     return res  # type: ignore[return-value]
+
+
+@mcp.tool(
+    name="audit_security_redteam",
+    description=(
+        "Pillar 9 (Authorized Red Team & Adversarial Assessment): Harvest grey-box attack surface, detect "
+        "client-side-only auth gates, API/protocol abuse vectors (mass assignment, JWT alg confusion, OAuth "
+        "redirect_uri bypass, IP header spoofing, credentialed CORS, SSTI, XXE) mapped to MITRE ATT&CK, OWASP WSTG "
+        "and CWE, synthesize multi-step kill-chains & safe reproduction harnesses, and optionally run strictly "
+        "scope-gated non-destructive HTTP/API probing with SHA-256 traffic receipts."
+    ),
+    annotations=_READ_ONLY_NETWORK,
+    structured_output=True,
+)
+def audit_security_redteam(
+    repo_root: Annotated[str, Field(description="Path to the target repository root directory.")],
+    scope: Annotated[
+        tuple[str, ...],
+        BeforeValidator(normalize_str_tuple),
+        Field(description="Optional list of relative subdirectories/files to scan."),
+    ] = (),
+    exposure: Annotated[
+        ExposureLiteral,
+        BeforeValidator(normalize_exposure),
+        Field(description="Exposure surface for CVSS scoring: 'internet', 'authenticated', 'internal', or 'local'."),
+    ] = "internet",
+    asset_criticality: Annotated[
+        AssetCriticalityLiteral,
+        BeforeValidator(normalize_asset_criticality),
+        Field(description="Asset criticality for CVSS scoring: 'critical', 'high', 'medium', or 'low'."),
+    ] = "high",
+    target_base_url: Annotated[
+        str,
+        Field(description="Optional authorized http(s):// base URL for non-destructive live HTTP/API adversarial probing."),
+    ] = "",
+    authorized_hosts: Annotated[
+        tuple[str, ...],
+        BeforeValidator(normalize_str_tuple),
+        Field(description="Explicit allowlist of authorized target hostnames required before live probing any non-loopback target_base_url."),
+    ] = (),
+    allow_private_target: Annotated[
+        bool,
+        Field(description="Allow probing loopback/private staging targets (cloud metadata and link-local ranges remain unconditionally blocked)."),
+    ] = False,
+    probe_paths: Annotated[
+        tuple[str, ...],
+        BeforeValidator(normalize_str_tuple),
+        Field(description="Optional API paths (e.g. '/api/admin/users') to test for two-identity BOLA/BFLA authorization differentials."),
+    ] = (),
+    low_privilege_headers: Annotated[
+        dict[str, str],
+        BeforeValidator(normalize_headers_dict),
+        Field(
+            description="Optional HTTP headers for a low-privilege test identity used in read-only BOLA/BFLA checks.",
+            json_schema_extra={"default": {}},
+        ),
+    ] = None,
+    high_privilege_headers: Annotated[
+        dict[str, str],
+        BeforeValidator(normalize_headers_dict),
+        Field(
+            description="Optional HTTP headers for a high-privilege baseline identity used in read-only BOLA/BFLA checks.",
+            json_schema_extra={"default": {}},
+        ),
+    ] = None,
+    max_requests: Annotated[
+        int,
+        Field(description="Hard cap on total outbound HTTP requests sent during live probing (clamped between 1 and 25, default 12)."),
+    ] = 12,
+    audit_dir: Annotated[
+        str,
+        Field(description="Directory where execution receipts and redteam-traffic-evidence.json are recorded (default '.fdc-audit')."),
+    ] = ".fdc-audit",
+) -> RedTeamOutput:
+    root, out = _bind_session_context(repo_root, audit_dir)
+    res = analyze_security_redteam(
+        root,
+        out,
+        scope=scope,
+        exposure=exposure,
+        asset_criticality=asset_criticality,
+        target_base_url=target_base_url,
+        authorized_hosts=authorized_hosts,
+        allow_private_target=allow_private_target,
+        probe_paths=probe_paths,
+        low_privilege_headers=low_privilege_headers,
+        high_privilege_headers=high_privilege_headers,
+        max_requests=max_requests,
+    )
+    record_pillar_execution(
+        out,
+        tool_name="audit_security_redteam",
+        pillar_id="pillar_9_security_redteam",
+        scope=scope,
+        items_inspected=int(res.get("files_analyzed", 0)),
+    )
+    return RedTeamOutput(
+        files_analyzed=int(res.get("files_analyzed", 0)),
+        mode=str(res.get("mode", "greybox_static")),
+        attack_surface=dict(res.get("attack_surface") or {}),
+        client_side_auth_gate_bypasses=list(res.get("client_side_auth_gate_bypasses") or []),
+        adversarial_vectors_count=int(res.get("adversarial_vectors_count", 0)),
+        adversarial_vectors=list(res.get("adversarial_vectors") or []),
+        attack_chains=list(res.get("attack_chains") or []),
+        reproduction_harnesses=list(res.get("reproduction_harnesses") or []),
+        live_http_probes=dict(res.get("live_http_probes") or {}),
+        traffic_evidence_file=str(res.get("traffic_evidence_file", "")),
+        scope_gate=dict(res.get("scope_gate") or {}),
+    )
 
 
 @mcp.tool(
@@ -1041,6 +1163,7 @@ def resource_findings_open() -> str:
             "file": (f.get("evidence") or {}).get("file"),
             "start_line": (f.get("evidence") or {}).get("start_line"),
             "cwe_id": f.get("cwe_id", ""),
+            "attack_id": f.get("attack_id", ""),
         }
         for f in all_findings
         if f.get("status") == "open"
@@ -1072,7 +1195,7 @@ def resource_env_tools_status() -> str:
     "fdc-audit://docs/features",
     name="fdc_audit_features",
     title="FDC Audit Features",
-    description="Complete capabilities of the 8 audit pillars, cryptographic anti-skip gate, dual CLI, and assisted editing guardrails.",
+    description="Complete capabilities of the 9 audit pillars, cryptographic anti-skip gate, dual CLI, and assisted editing guardrails.",
     mime_type="text/markdown",
 )
 def resource_features() -> str:
@@ -1089,8 +1212,9 @@ def resource_features() -> str:
         "cyclomatic complexity, N+1, sync-in-async, descriptor leaks, and `struct.unpack` bounds checks.\n"
         "4. **Polyglot Contracts & Concurrency:** AST backend↔frontend route & naming checks, Decimal money precision, "
         "UTC datetimes, pagination, rate-limits, transactional locks, and WebSocket server authority.\n"
-        "5. **White-Box Cybersecurity:** 11 attack domains (Python AST-backed for eval/exec/deser/SQLi), sibling-route "
-        "auth matrix, scope substitution, primitive chaining, working-tree + Git-history secrets, offline CWE/WSTG, CVSS v3.1.\n"
+        "5. **White-Box & Red-Team Cybersecurity:** 11 white-box attack domains (Python AST-backed), sibling-route "
+        "auth matrix, scope substitution, primitive chaining, working-tree + Git-history secrets, offline CWE/WSTG/MITRE ATT&CK, "
+        "CVSS v3.1, and `audit_security_redteam` for grey-box attack surface, API abuse vectors, kill-chains & scope-gated live HTTP probing.\n"
         "6. **Frontend & Desktop UI/UX:** exact WCAG 2.2 AA contrast math for web CSS/HTML/JSX/TSX and Qt QSS, "
         "keyboard/ARIA, focus rings, tokens, card nesting, `tabular-nums`, states, CLS, and GPU-safe animations.\n"
         "7. **Deployment, Migrations & VPS:** Expand-Contract migrations, `.env.example` parity, Dockerfile/Compose "
@@ -1124,13 +1248,13 @@ def resource_implementations() -> str:
 
 
 # ---------------------------------------------------------------------------
-# 4 Native Guided MCP Prompts
+# 5 Native Guided MCP Prompts
 # ---------------------------------------------------------------------------
 
 
 @mcp.prompt(
     name="auditoria_completa_convergente",
-    description="Ejecuta los 8 pilares por bloques en bucle cerrado hasta dejar 0 hallazgos bloqueantes (P0/P1).",
+    description="Ejecuta los 9 pilares por bloques en bucle cerrado hasta dejar 0 hallazgos bloqueantes (P0/P1).",
 )
 def prompt_auditoria_completa_convergente(
     repo_root: str,
@@ -1138,11 +1262,11 @@ def prompt_auditoria_completa_convergente(
     report_language: Literal["es", "en"] = "es",
 ) -> str:
     return (
-        f"Ejecuta una auditoría completa convergente (8 pilares) sobre `{repo_root}` escribiendo artefactos en `{audit_dir}`:\n"
+        f"Ejecuta una auditoría completa convergente (9 pilares) sobre `{repo_root}` escribiendo artefactos en `{audit_dir}`:\n"
         "1. Llama `audit_init_and_recon` y `audit_generate_sbom`.\n"
         "2. Ejecuta en paralelo los analizadores deterministas pasando el mismo `audit_dir`: `audit_clean_code_and_perf`, "
-        "`audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_frontend_uiux`, `audit_deploy_and_migrations`, "
-        "`audit_check_version_docs` y `audit_functional_integrity` (con `run_project_tests=True` para validar ejecución real).\n"
+        "`audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_security_redteam`, `audit_frontend_uiux`, "
+        "`audit_deploy_and_migrations`, `audit_check_version_docs` y `audit_functional_integrity` (con `run_project_tests=True` para validar ejecución real).\n"
         "3. Para cada bloque del libro mayor (`coverage-ledger.json`), controla el ciclo con `audit_convergence_block` "
         "(`start_audit` -> corregir en disco -> `re_audit`): por cada candidato ejecuta `audit_disprove_candidate` con "
         "`literal_excerpt` (o `audit_verify_evidence` + `audit_disprove_candidate`) para obtener el `verification_token` "
@@ -1189,6 +1313,30 @@ def prompt_pentesting_caja_blanca(
         "4. Registra debilidades parciales entre módulos con `audit_primitives_and_chains(action='record')` y calcula cadenas multi-paso.\n"
         "5. Somete cada candidato a `audit_disprove_candidate(literal_excerpt=...)` (o `audit_verify_evidence` + `audit_disprove_candidate`) para emitir `verification_token`, "
         "registra con `audit_record_finding` (incluyendo plantilla Prove-It para P0/P1) y genera SARIF + Reporte Forense."
+    )
+
+
+@mcp.prompt(
+    name="pentesting_red_team",
+    description="Evaluación Red Team autorizada (grey-box + sondeo HTTP/API acotado) con mapeo MITRE ATT&CK, OWASP WSTG y cadenas de ataque.",
+)
+def prompt_pentesting_red_team(
+    repo_root: str,
+    audit_dir: str = ".fdc-audit",
+    target_base_url: str = "",
+    authorized_hosts: str = "",
+    exposure: ExposureLiteral = "internet",
+) -> str:
+    return (
+        f"Realiza una evaluación Red Team autorizada sobre `{repo_root}` registrando evidencia en `{audit_dir}`:\n"
+        f"1. Ejecuta `audit_init_and_recon(repo_root='{repo_root}', audit_dir='{audit_dir}')` para mapear superficies de ataque.\n"
+        f"2. Ejecuta `audit_security_redteam(repo_root='{repo_root}', audit_dir='{audit_dir}', exposure='{exposure}', "
+        f"target_base_url='{target_base_url}', authorized_hosts='{authorized_hosts}')` para identificar vectores adversariales, "
+        "bypasses de auth solo en cliente, cadenas MITRE ATT&CK y (si se autorizó `target_base_url`) sondeos HTTP/API no destructivos con recibos SHA-256.\n"
+        "3. Cruza los vectores hallados con `audit_security_whitebox` y registra primitivas encadenables en `audit_primitives_and_chains`.\n"
+        "4. Valida cada hallazgo mediante `audit_disprove_candidate(literal_excerpt=...)` para emitir `verification_token` "
+        "y persiste con `audit_record_finding(..., attack_id=...)` incluyendo pruebas Prove-It en P0/P1.\n"
+        f"5. Genera el informe forense y SARIF con `audit_generate_deliverables(repo_root='{repo_root}', audit_dir='{audit_dir}')`."
     )
 
 

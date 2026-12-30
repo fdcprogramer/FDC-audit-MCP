@@ -27,6 +27,7 @@ from .polyglot_contracts import analyze_polyglot_and_concurrency
 from .recon_sbom import generate_cyclonedx_sbom, scan_architecture_and_entrypoints
 from .reporting import build_sarif_v210, generate_all_deliverables
 from .safe_exec import collect_environment_doctor
+from .security_redteam import analyze_security_redteam
 from .security_whitebox import analyze_security_whitebox
 
 
@@ -57,7 +58,7 @@ def _cmd_doctor(as_json: bool = False) -> int:
         sys.stdout.write(
             f"fdc-audit v{info['fdc_audit_version']} — Environment Doctor\n"
             f"OS: {plat['system']} {plat['release']} ({plat['machine']}) | Python: {plat['python_version']}\n"
-            f"Offline Taxonomies: CWE={tax['cwe_entries']} | WSTG={tax['wstg_entries']} | Healthy={tax['healthy']}\n"
+            f"Offline Taxonomies: CWE={tax['cwe_entries']} | WSTG={tax['wstg_entries']} | ATT&CK={tax['attack_entries']} | Healthy={tax['healthy']}\n"
             f"Optional External Scanners ({info['scanners_available']}/{info['scanners_total']} installed):\n"
         )
         for sc in info["scanners"]:
@@ -81,6 +82,8 @@ def _record_deterministic_hit(
     summary: str,
     end_line: int | None = None,
     cwe_id: str = "",
+    wstg_id: str = "",
+    attack_id: str = "",
     cvss_base: float | None = None,
     remediation: str = "",
     report_language: ReportLanguage = "es",
@@ -116,6 +119,8 @@ def _record_deterministic_hit(
         remediation=remediation or "Apply secure coding fix and verify with regression test.",
         disprove_notes=f"Deterministic CLI check ({dis.get('total_defenses_found', 0)} candidate repo defenses inspected).",
         cwe_id=cwe_id,
+        wstg_id=wstg_id,
+        attack_id=attack_id,
         cvss_base=cvss_base,
         report_language=report_language,
     )
@@ -159,6 +164,7 @@ def _cmd_check(
         clean = analyze_clean_code_and_perf(repo_root)
         poly = analyze_polyglot_and_concurrency(repo_root)
         sec = analyze_security_whitebox(repo_root, scan_git_history=False, allow_osv_network=False)
+        redteam = analyze_security_redteam(repo_root, audit_dir)
         ui = analyze_frontend_uiux(repo_root)
         dep = audit_deploy_and_migrations(repo_root)
         vdocs = check_version_docs(repo_root)
@@ -192,6 +198,63 @@ def _cmd_check(
                 summary=hit["message"],
                 cwe_id=hit.get("cwe_id", ""),
                 cvss_base=hit.get("cvss_base"),
+                report_language=report_language,
+            )
+            if rec:
+                recorded.append(rec)
+
+        for hit in redteam.get("adversarial_vectors", []):
+            sev = str(hit.get("recommended_severity", Severity.P1_ALTO.value))
+            if sev not in {Severity.P0_CRITICO.value, Severity.P1_ALTO.value}:
+                continue
+            rec = _record_deterministic_hit(
+                audit_dir,
+                repo_root,
+                finding_id=next_id(),
+                title=f"RedTeam ({hit['kind']}): {str(hit.get('message', ''))[:70]}",
+                domain="security_redteam",
+                category=str(hit.get("kind", "redteam")),
+                severity=sev,
+                file_rel=str(hit.get("file", "")),
+                line=int(hit.get("line", 1)),
+                excerpt=str(hit.get("excerpt", "")),
+                summary=str(hit.get("message", "")),
+                cwe_id=str(hit.get("cwe_id", "")),
+                wstg_id=str(hit.get("wstg_id", "")),
+                attack_id=str(hit.get("attack_id", "")),
+                cvss_base=hit.get("cvss_base"),
+                report_language=report_language,
+            )
+            if rec:
+                recorded.append(rec)
+
+        for hit in redteam.get("client_side_auth_gate_bypasses", []):
+            be_file = str(hit.get("backend_file") or "")
+            be_line = int(hit.get("backend_line") or 1)
+            be_excerpt = ""
+            try:
+                be_lines = (repo_root / be_file).read_text(encoding="utf-8", errors="replace").splitlines()
+                if 1 <= be_line <= len(be_lines):
+                    be_excerpt = be_lines[be_line - 1].strip()
+            except OSError:
+                be_excerpt = ""
+            rec = _record_deterministic_hit(
+                audit_dir,
+                repo_root,
+                finding_id=next_id(),
+                title=f"RedTeam (client_side_auth_gate_bypass): {hit.get('route', '')}",
+                domain="security_redteam",
+                category="client_side_auth_gate_bypass",
+                severity=Severity.P1_ALTO.value,
+                file_rel=be_file,
+                line=be_line,
+                excerpt=be_excerpt,
+                summary=str(hit.get("message", "")),
+                cwe_id=str(hit.get("cwe_id", "CWE-602")),
+                wstg_id=str(hit.get("wstg_id", "WSTG-ATHZ-02")),
+                attack_id=str(hit.get("attack_id", "T1078")),
+                cvss_base=7.5,
+                remediation="Enforce server-side authentication and authorization guard on the backend route.",
                 report_language=report_language,
             )
             if rec:
@@ -304,6 +367,7 @@ def _cmd_check(
             record_pillar_execution(audit_dir, tool_name="audit_frontend_uiux", pillar_id="pillar_6_frontend_uiux", items_inspected=int(ui.get("ui_files_analyzed", 0)) + int(ui.get("qss_files_analyzed", 0)))
             record_pillar_execution(audit_dir, tool_name="audit_deploy_and_migrations", pillar_id="pillar_7_deploy_and_vps", items_inspected=len(dep.get("migration_expand_contract_risks") or []) + len(dep.get("infra_hardening_issues") or []))
             record_pillar_execution(audit_dir, tool_name="audit_functional_integrity", pillar_id="pillar_8_functional_integrity", items_inspected=int(func_int.get("files_analyzed", 0)))
+            record_pillar_execution(audit_dir, tool_name="audit_security_redteam", pillar_id="pillar_9_security_redteam", items_inspected=int(redteam.get("files_analyzed", 0)))
             generate_all_deliverables(
                 repo_root,
                 audit_dir,
@@ -332,6 +396,7 @@ def _cmd_check(
             "floor_guard_syntax_errors": fg.get("syntax_errors", []),
             "version_deprecations": vdocs.get("total_hits", 0),
             "functional_issues": func_int.get("total_issues", 0),
+            "redteam_vectors": redteam.get("adversarial_vectors_count", 0),
             "polyglot_orphan_calls": len(poly.get("orphan_frontend_api_calls", [])),
             "sarif_path": sarif_written,
             "passed": passed,

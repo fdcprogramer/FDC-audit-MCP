@@ -12,6 +12,7 @@ import re
 import secrets
 import tokenize
 import tomllib
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +24,14 @@ from .models import (
     Verdict,
     compute_adjusted_cvss,
     logger,
+    lookup_attack,
     lookup_cwe,
     lookup_wstg,
     normalize_asset_criticality,
     normalize_exposure,
     normalize_report_language,
     normalize_severity,
+    normalize_str_tuple,
     normalize_verdict,
 )
 from .safe_exec import (
@@ -51,9 +54,15 @@ _ISSUED_TOKENS: dict[str, dict[str, Any]] = {}
 _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b"),
+    re.compile(r"\bsk-(?:live|test|proj|ant)?[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     re.compile(
         r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
         r"(?:[\s\S]*?-----END [^\r\n-]+-----|(?:[\r\n]+[ \t]*[A-Za-z0-9+/=:,.-]+)+)?"
+    ),
+    re.compile(
+        r"((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^:\s/@]+:)([^@\s/]+)(@)"
     ),
     re.compile(r"(?i)(\b(?:api_key|secret_key|password|passwd|jwt_secret|auth_token)\s*[:=]\s*[\"'])([A-Za-z0-9_\-+/=]{16,})([\"'])"),
 )
@@ -113,8 +122,8 @@ def verify_evidence_on_disk(
     except ValueError as exc:
         return {"verified": False, "reason": str(exc)}
 
-    if not path.is_file():
-        return {"verified": False, "reason": f"File does not exist on disk: {file_rel}"}
+    if not is_confined_regular_file(repo_root, path):
+        return {"verified": False, "reason": f"File does not exist or is a symlink on disk: {file_rel}"}
 
     try:
         content = path.read_text(encoding="utf-8", errors="replace")
@@ -288,7 +297,7 @@ def run_disprove_pass(
             target_path = resolve_confined_path(root, norm_rel)
         except ValueError:
             target_path = None
-        if target_path and target_path.is_file():
+        if target_path and is_confined_regular_file(root, target_path):
             total_lines = len(target_path.read_text(encoding="utf-8", errors="replace").splitlines())
             clamped_end = min(end_line, total_lines)
             disk_sha = sha256_file(target_path)
@@ -538,6 +547,8 @@ def validate_and_record_finding(
     disprove_notes: str = "",
     cwe_id: str = "",
     wstg_id: str = "",
+    attack_id: str = "",
+    traffic_evidence_ids: Sequence[str] | str | None = None,
     cvss_base: float | None = None,
     exposure: str = "internal",
     asset_criticality: str = "medium",
@@ -556,6 +567,8 @@ def validate_and_record_finding(
     norm_lang: ReportLanguage = "en" if str(normalize_report_language(report_language)) == "en" else "es"
 
     if cvss_base is not None:
+        if isinstance(cvss_base, bool):
+            return {"accepted": False, "error": "Invalid cvss_base: must be numeric, not bool."}
         try:
             cb_val = float(cvss_base)
         except (TypeError, ValueError):
@@ -651,8 +664,8 @@ def validate_and_record_finding(
         def_file, def_line_str, def_end_str = m.group(1), m.group(2), m.group(3)
         try:
             def_path = resolve_confined_path(repo_root, def_file)
-            if not def_path.is_file():
-                return {"accepted": False, "error": f"neutralized_by file does not exist: {def_file}"}
+            if not is_confined_regular_file(repo_root, def_path):
+                return {"accepted": False, "error": f"neutralized_by file does not exist or is a symlink: {def_file}"}
             total_def_lines = len(def_path.read_text(encoding="utf-8", errors="replace").splitlines())
             def_start = int(def_line_str)
             def_end = int(def_end_str) if def_end_str else def_start
@@ -665,9 +678,64 @@ def validate_and_record_finding(
             return {"accepted": False, "error": str(exc)}
         severity = Severity.INFO.value
 
-    # 4. Enrich with offline CWE/WSTG + CVSS v3.1 context adjustment + Prove-It regression test for P0/P1
+    # 3b. Fail-closed verification of optional Red Team HTTP traffic receipt IDs
+    bound_traffic_receipts: list[dict[str, Any]] = []
+    req_traffic_ids = normalize_str_tuple(traffic_evidence_ids)
+    if req_traffic_ids:
+        ev_file = audit_dir / "redteam-traffic-evidence.json"
+        if ev_file.is_symlink() or not ev_file.is_file():
+            return {
+                "accepted": False,
+                "error": "UNVERIFIED_TRAFFIC_EVIDENCE_ID",
+                "details": {
+                    "missing_ids": list(req_traffic_ids),
+                    "reason": "Traffic evidence IDs must exist in redteam-traffic-evidence.json from an authorized live probe in audit_dir.",
+                },
+            }
+        try:
+            ev_payload = json.loads(ev_file.read_text(encoding="utf-8"))
+            receipts_by_id = {
+                str(r.get("evidence_id")): r
+                for r in (ev_payload.get("receipts") or [])
+                if isinstance(r, dict) and r.get("evidence_id")
+            }
+        except Exception as exc:
+            return {
+                "accepted": False,
+                "error": "UNVERIFIED_TRAFFIC_EVIDENCE_ID",
+                "details": {"missing_ids": list(req_traffic_ids), "reason": f"Could not parse traffic evidence file: {exc}"},
+            }
+        missing_tids = [tid for tid in req_traffic_ids if tid not in receipts_by_id]
+        if missing_tids:
+            return {
+                "accepted": False,
+                "error": "UNVERIFIED_TRAFFIC_EVIDENCE_ID",
+                "details": {
+                    "missing_ids": missing_tids,
+                    "reason": "Traffic evidence IDs must exist in redteam-traffic-evidence.json from an authorized live probe in audit_dir.",
+                },
+            }
+        seen_tids: set[str] = set()
+        for tid in req_traffic_ids:
+            if tid in seen_tids:
+                continue
+            seen_tids.add(tid)
+            r = receipts_by_id[tid]
+            bound_traffic_receipts.append(
+                {
+                    "evidence_id": tid,
+                    "role": str(r.get("role", "")),
+                    "method": str(r.get("method", "")),
+                    "path": str(r.get("path", "")),
+                    "status_code": r.get("status_code"),
+                    "response_sha256": str(r.get("response_sha256", "")),
+                }
+            )
+
+    # 4. Enrich with offline CWE/WSTG/ATT&CK + CVSS v3.1 context adjustment + Prove-It regression test for P0/P1
     cwe_info = lookup_cwe(cwe_id) if cwe_id else None
     wstg_info = lookup_wstg(wstg_id) if wstg_id else None
+    attack_info = lookup_attack(attack_id) if attack_id else None
     cvss_adjusted = None
     if cvss_base is not None:
         cvss_res = compute_adjusted_cvss(cvss_base, exposure=exposure, asset_criticality=asset_criticality)
@@ -729,6 +797,8 @@ def validate_and_record_finding(
         cwe_id=cwe_info["id"] if cwe_info else cwe_id,
         cwe_name=cwe_info["name"] if cwe_info else "",
         wstg_id=wstg_info["id"] if wstg_info else wstg_id,
+        attack_id=attack_info["id"] if attack_info else attack_id,
+        attack_name=attack_info["name"] if attack_info else "",
         cvss_base=cvss_base,
         cvss_adjusted=cvss_adjusted,
         exposure=exposure,
@@ -738,6 +808,7 @@ def validate_and_record_finding(
         prove_it_test=prove_it,
         test_framework=test_fw,
         verification_token_hash=hashlib.sha256(token_str.encode()).hexdigest()[:16],
+        traffic_receipts=bound_traffic_receipts,
         status="refuted" if verdict == Verdict.RECHAZADO.value else "open",
     )
 
@@ -861,7 +932,8 @@ def _spec_allows_min_version(spec: str, min_major_minor: tuple[int, int]) -> boo
                 return False
         elif op == "<":
             min_v = 0 if (min_raw is None or min_raw == "*") else int(min_raw)
-            if (maj, min_v) <= min_major_minor:
+            pat_v = 0 if (pat_raw is None or pat_raw == "*") else int(pat_raw)
+            if (maj, min_v, pat_v) <= (min_major_minor[0], min_major_minor[1], 0):
                 return False
         elif op == "<=":
             min_hi = 999999 if (min_raw is None or min_raw == "*") else int(min_raw)

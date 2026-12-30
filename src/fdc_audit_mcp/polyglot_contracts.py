@@ -11,8 +11,40 @@ from typing import Any
 from .safe_exec import iter_repo_files
 
 _BACKEND_ROUTE_RE = re.compile(
-    r"@\w+\.(get|post|put|patch|delete)\s*\(\s*[\"'](/[^\"']*)[\"']|"
-    r"\b(?:app|router)\.(get|post|put|patch|delete)\s*\(\s*[\"'](/[^\"']*)[\"']"
+    r"@(?P<py_obj>\w+)\.(?P<py_m>get|post|put|patch|delete)\s*\(\s*[\"'](?P<py_p>/[^\"']*)[\"']|"
+    r"\b(?P<js_obj>app|router)\.(?P<js_m>get|post|put|patch|delete)\s*\(\s*[\"'](?P<js_p>/[^\"']*)[\"']"
+)
+_ROUTER_PREFIX_RE = re.compile(
+    r"\b(\w+)\s*=\s*(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*[\"'](/[^\"']*)[\"']"
+)
+_JS_STANDARD_CAMEL_BUILTINS = frozenset(
+    {
+        "localStorage",
+        "sessionStorage",
+        "setTimeout",
+        "setInterval",
+        "clearTimeout",
+        "clearInterval",
+        "addEventListener",
+        "removeEventListener",
+        "querySelector",
+        "querySelectorAll",
+        "getElementById",
+        "preventDefault",
+        "stopPropagation",
+        "useState",
+        "useEffect",
+        "useMemo",
+        "useCallback",
+        "useRef",
+        "useContext",
+        "className",
+        "onClick",
+        "onChange",
+        "onSubmit",
+        "onKeyDown",
+        "onKeyUp",
+    }
 )
 _FRONTEND_CALL_RE = re.compile(
     r"(?:fetch|axios\.(?:get|post|put|patch|delete)|apiFetch)\s*\(\s*[`\"'](/[^`\"'?#]+)"
@@ -103,19 +135,27 @@ def analyze_polyglot_and_concurrency(
             except SyntaxError:
                 pass
 
+        router_prefixes: dict[str, str] = {}
+        if is_backend:
+            for rpm in _ROUTER_PREFIX_RE.finditer(text):
+                router_prefixes[rpm.group(1)] = rpm.group(2).rstrip("/")
+
         for idx, line in enumerate(lines, 1):
             if is_backend:
                 bm = _BACKEND_ROUTE_RE.search(line)
                 if bm:
-                    method = (bm.group(1) or bm.group(3) or "GET").upper()
-                    raw_path = bm.group(2) or bm.group(4) or "/"
-                    norm = _normalize_path(raw_path)
-                    backend_routes.setdefault(norm, []).append({"method": method, "raw_path": raw_path, "file": rel, "line": idx})
+                    method = (bm.group("py_m") or bm.group("js_m") or "GET").upper()
+                    raw_path = bm.group("py_p") or bm.group("js_p") or "/"
+                    obj_name = bm.group("py_obj") or bm.group("js_obj") or ""
+                    prefix = router_prefixes.get(obj_name, "")
+                    full_path = f"{prefix}{raw_path}" if prefix and not raw_path.startswith(prefix) else raw_path
+                    norm = _normalize_path(full_path)
+                    backend_routes.setdefault(norm, []).append({"method": method, "raw_path": full_path, "file": rel, "line": idx})
                     # Auth endpoint rate-limit check
-                    if any(tok in raw_path.lower() for tok in ("/login", "/auth", "/forgot-password", "/recover", "/verify-2fa")):
+                    if any(tok in full_path.lower() for tok in ("/login", "/auth", "/forgot-password", "/recover", "/verify-2fa")):
                         window = "\n".join(lines[max(0, idx - 4) : min(len(lines), idx + 8)])
                         if not re.search(r"(limit|throttle|rate_limit|SlowApi|limiter)", window, re.I):
-                            unrated_auth_routes.append({"file": rel, "line": idx, "route": f"{method} {raw_path}"})
+                            unrated_auth_routes.append({"file": rel, "line": idx, "route": f"{method} {full_path}"})
 
                 # JSON response dict snake_case keys
                 if ext == ".py":
@@ -140,7 +180,8 @@ def analyze_polyglot_and_concurrency(
                     raw_path = fm.group(1)
                     frontend_calls.append({"raw_path": raw_path, "norm": _normalize_path(raw_path), "file": rel, "line": idx})
                 for cm in _CAMEL_KEY_RE.finditer(line):
-                    frontend_camel_fields.setdefault(cm.group(1), f"{rel}:{idx}")
+                    if cm.group(1) not in _JS_STANDARD_CAMEL_BUILTINS:
+                        frontend_camel_fields.setdefault(cm.group(1), f"{rel}:{idx}")
 
         # Real-time / WebSocket client-trusted state check
         for m in _WS_CLIENT_TRUST_RE.finditer(text):

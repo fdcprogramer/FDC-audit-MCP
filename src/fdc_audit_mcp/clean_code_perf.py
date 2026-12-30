@@ -56,12 +56,17 @@ def _normalized_ast_signature(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str
 
 
 def _is_trivial_wrapper(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if fn.decorator_list:
+        return False
     body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
     if len(body) != 1:
         return False
     stmt = body[0]
     if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Call):
-        return True
+        if isinstance(stmt.value.func, ast.Name):
+            return True
+        if isinstance(stmt.value.func, ast.Attribute) and isinstance(stmt.value.func.value, ast.Name):
+            return True
     return False
 
 
@@ -150,8 +155,20 @@ def analyze_clean_code_and_perf(
 
             stripped = line.strip()
             is_code_comment = (
-                (stripped.startswith("#") and any(tok in stripped for tok in ("def ", "class ", "return ", "=", "(", "import ")))
-                or (stripped.startswith("//") and any(tok in stripped for tok in ("function ", "const ", "let ", "return ", "=", "{", "(")))
+                (
+                    stripped.startswith("#")
+                    and (
+                        any(tok in stripped for tok in ("def ", "class ", "return ", "import ", "from ", "if ", "elif ", "for ", "while "))
+                        or bool(re.match(r"^#\s*[A-Za-z_][A-Za-z0-9_.]*\s*=", stripped))
+                    )
+                )
+                or (
+                    stripped.startswith("//")
+                    and (
+                        any(tok in stripped for tok in ("function ", "const ", "let ", "var ", "return ", "import ", "if (", "for ("))
+                        or bool(re.match(r"^//\s*[A-Za-z_$][A-Za-z0-9_$.]*\s*=", stripped))
+                    )
+                )
             )
             if is_code_comment:
                 if comment_streak == 0:

@@ -1,6 +1,6 @@
 # FDC Audit (`fdc-audit`)
 
-**Servidor MCP multiplataforma y CLI autónomo en Python puro para auditoría integral de aplicaciones (8 pilares), ciberseguridad de caja blanca y edición asistida segura de código.**
+**Servidor MCP multiplataforma y CLI autónomo en Python puro para auditoría integral de aplicaciones (9 pilares), ciberseguridad de caja blanca y Red Team autorizado, integridad funcional y edición asistida segura de código.**
 
 `fdc-audit` transforma cualquier cliente compatible con el **Model Context Protocol (MCP)** —así como pipelines CI/CD— en un motor determinista de auditoría de software y control de calidad. Ejecuta analizadores estructurales (AST, contratos, dependencias, seguridad, accesibilidad e infraestructura) directamente sobre disco, blinda el registro de hallazgos con una puerta criptográfica anti-alucinación y genera entregables forenses listos para ingeniería, seguridad y producción.
 
@@ -21,7 +21,7 @@
 - **Windows, macOS y Linux:** Python puro con `pathlib.Path`, `encoding="utf-8"` forzado en lecturas/escrituras/subprocesos, `shell=False` y `stdout` exclusivo para JSON-RPC en modo servidor.
 - **Tres modos de ejecución desde el mismo binario `fdc-audit`:**
   - `fdc-audit` / `fdc-audit serve`: inicia el servidor MCP por `stdio`.
-  - `fdc-audit doctor [--json]`: verifica SO, Python, taxonomías offline CWE/WSTG y disponibilidad de escáneres externos opcionales (`semgrep`, `gitleaks`, `bandit`, `osv-scanner`, `trivy`, `ruff`, `syft`) frente al motor nativo en Python.
+  - `fdc-audit doctor [--json]`: verifica SO, Python, taxonomías offline CWE/WSTG/MITRE ATT&CK y disponibilidad de escáneres externos opcionales (`semgrep`, `gitleaks`, `bandit`, `osv-scanner`, `trivy`, `ruff`, `syft`) frente al motor nativo en Python.
   - `fdc-audit check <ruta> [--fail-on P0,P1] [--sarif audit.sarif] [--report-language es|en] [--no-floor-guard]`: ejecuta el pipeline determinista (con Floor Guard activo por defecto) en consola o CI/CD devolviendo código de salida `!= 0` ante hallazgos bloqueantes o regresiones.
 - **Reconocimiento de stack (`audit_init_and_recon`) y SBOM CycloneDX v1.5 (`audit_generate_sbom`)** con `$schema` oficial `bom-1.5.schema.json`, `metadata.tools.components`, PURL canónico (`%40` en npm scoped, sin prefijo `v` en Go) y degradación elegante sin subprocesos innecesarios.
 
@@ -31,8 +31,9 @@
 ### 4. Integración Políglota, APIs y Concurrencia
 - Cruce AST y multi-lenguaje de rutas REST/WebSockets y contratos `snake_case`/`camelCase`, precisión monetaria (`float` vs. `Decimal`), fechas UTC/ISO-8601, fugas de *stack traces*, paginación acotada, *rate-limiting*, bloqueos transaccionales (`FOR UPDATE`) en mutaciones de estado y autoridad del servidor en tiempo real.
 
-### 5. Ciberseguridad de Caja Blanca
-- **11 dominios de ataque (`audit_security_whitebox`)** con visitante Python AST dedicado para eliminar falsos positivos (por ejemplo, llamadas de método `.exec()` en frameworks GUI o consultas SQL sobre tuplas constantes de lista blanca), matriz de autorización en rutas hermanas (IDOR/escalada), sustitución de alcance (`tenant_id`/`user_id`), encadenamiento de primitivas (`audit_primitives_and_chains`), secretos en código e historial Git, taxonomías **MITRE CWE** / **OWASP WSTG** offline y **CVSS v3.1 ajustado**.
+### 5. Ciberseguridad de Caja Blanca y Red Team Autorizado (`audit_security_whitebox` + `audit_security_redteam`)
+- **Caja Blanca (`audit_security_whitebox`):** 11 dominios de ataque con visitante Python AST dedicado (incluyendo rastreo de alias `from subprocess import run`, `verify=False`, `ssl._create_unverified_context`, `tempfile.mktemp`, `tarfile.extractall` sin filtro y cero falsos positivos en `.exec()` de frameworks GUI o tuplas constantes), matriz de autorización en rutas hermanas (IDOR/escalada), sustitución de alcance (`tenant_id`/`user_id`), encadenamiento de primitivas (`audit_primitives_and_chains`), secretos en código e historial Git, taxonomías **MITRE CWE** / **OWASP WSTG** / **MITRE ATT&CK** offline y **CVSS v3.1 ajustado**.
+- **Red Team Autorizado (`audit_security_redteam`):** cosecha de superficie de ataque grey-box, detección de guardas de autenticación solo en cliente (`CWE-602`), vectores de abuso API/protocolo (*mass assignment*, confusión de algoritmo JWT/`none`/`verify_signature=False`, bypass de prefijo `redirect_uri` en OAuth, spoofing de cabeceras `X-Forwarded-For`, CORS con credenciales + comodín/reflexión, SSTI, XXE, inyección de operadores NoSQL, GraphQL Playground/introspección habilitada y WebSockets sin validación de `Origin`/auth) mapeados a **MITRE ATT&CK**, **OWASP WSTG** y **CWE**, síntesis de cadenas multi-paso (*kill-chains*) y arneses de verificación seguros, además de sondeo HTTP/API en vivo no destructivo bajo **Scope Gate estricto** (`authorized_hosts` o `allow_private_target=True` explícito + bloqueo incondicional anti-SSRF/metadata + IP pinning) con recibos criptográficos SHA-256 (`redteam-traffic-evidence.json`) vinculables en *fail-closed* desde `audit_record_finding(traffic_evidence_ids=...)`.
 
 ### 6. Calidad Frontend Web y Escritorio UI/UX
 - Contraste matemático exacto **WCAG 2.2 AA** $(L_1 + 0.05)/(L_2 + 0.05)$ sobre hojas de estilo web (`CSS`/`SCSS`/`HTML`/`JSX`/`TSX`/`Vue`/`Svelte`) y hojas de estilo de escritorio **Qt QSS** (`.qss` y estilos embebidos), teclado/ARIA, foco visible, tokens vs. hex dispersos, anidamiento de tarjetas, `tabular-nums`, estados `loading/empty/error`, CLS y animaciones GPU.
@@ -55,12 +56,13 @@
 
 ## Aprovechamiento Completo del Protocolo MCP
 
-- **17 herramientas con `ToolAnnotations` oficiales** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) y esquemas de salida tipados (`outputSchema` / `structuredContent`).
-- **4 prompts nativos (`@mcp.prompt`):**
-  1. `auditoria_completa_convergente` — ejecuta los 8 pilares por bloques hasta dejar `0` hallazgos bloqueantes P0/P1.
+- **18 herramientas con `ToolAnnotations` oficiales** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) y esquemas de salida tipados (`outputSchema` / `structuredContent`).
+- **5 prompts nativos (`@mcp.prompt`):**
+  1. `auditoria_completa_convergente` — ejecuta los pilares por bloques hasta dejar `0` hallazgos bloqueantes P0/P1.
   2. `auditoria_rapida_diff` — audita solo cambios recientes (`git diff` + archivos sin rastrear) con validación adversarial y Floor Guard.
   3. `pentesting_caja_blanca` — enfocado en los 11 dominios, fronteras de confianza y encadenamiento de primitivas.
-  4. `certificar_despliegue_vps` — audita migraciones Expand-Contract, paridad `.env`, infraestructura y genera el Runbook PRR.
+  4. `pentesting_red_team` — evaluación Red Team autorizada (grey-box + sondeo HTTP/API acotado) con mapeo MITRE ATT&CK y cadenas de ataque.
+  5. `certificar_despliegue_vps` — audita migraciones Expand-Contract, paridad `.env`, infraestructura y genera el Runbook PRR.
 - **5 recursos bajo demanda (`@mcp.resource`):**
   - `audit://ledger/summary` — resumen compacto del libro mayor activo.
   - `audit://findings/open` — listado compacto de hallazgos abiertos.
@@ -113,4 +115,4 @@ uv run fdc-audit doctor
 
 Consulta [ARQUITECTURA_MCP.md](ARQUITECTURA_MCP.md) para el diseño modular y los invariantes de seguridad del transporte `stdio`.
 
-Distribuido bajo licencia **[MIT](LICENSE)** (`Copyright (c) 2026 FDC (fdcprogramer)`). Las taxonomías públicas MITRE CWE y OWASP WSTG en `src/fdc_audit_mcp/data/` conservan sus términos detallados en `src/fdc_audit_mcp/data/NOTICE`.
+Distribuido bajo licencia **[MIT](LICENSE)** (`Copyright (c) 2026 FDC (fdcprogramer)`). Las taxonomías públicas MITRE CWE, OWASP WSTG y MITRE ATT&CK Enterprise en `src/fdc_audit_mcp/data/` conservan sus términos detallados en `src/fdc_audit_mcp/data/NOTICE`.

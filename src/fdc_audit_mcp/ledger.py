@@ -21,7 +21,14 @@ from .models import (
     unit_status_to_ledger_value,
     utc_now_iso,
 )
-from .safe_exec import SAFE_GIT_PREFIX, iter_repo_files, resolve_confined_path, run_cmd_safe, sha256_file
+from .safe_exec import (
+    SAFE_GIT_PREFIX,
+    is_confined_regular_file,
+    iter_repo_files,
+    resolve_confined_path,
+    run_cmd_safe,
+    sha256_file,
+)
 
 CANONICAL_PILLARS: tuple[dict[str, Any], ...] = (
     {
@@ -71,6 +78,12 @@ CANONICAL_PILLARS: tuple[dict[str, Any], ...] = (
         "label_es": "Pilar Funcional — Integridad de Botones/UI, Comandos, Atajos y Anti-Truncado",
         "label_en": "Functional Pillar — UI/Button Wiring, Commands, Shortcuts & Anti-Truncation",
         "tools": ["audit_functional_integrity"],
+    },
+    {
+        "id": "pillar_9_security_redteam",
+        "label_es": "Pilar Red Team — Auditoría Adversarial, Superficie de Ataque y Sondeo Autorizado",
+        "label_en": "Red Team Pillar — Adversarial Audit, Attack Surface & Authorized Probing",
+        "tools": ["audit_security_redteam"],
     },
 )
 
@@ -210,7 +223,10 @@ def init_or_update_coverage_ledger(
         chunk: list[Path] = []
         chunk_bytes = 0
         for fpath in sorted(by_dir[rel_dir]):
-            sz = fpath.stat().st_size
+            try:
+                sz = fpath.stat().st_size
+            except OSError:
+                continue
             if chunk and (len(chunk) >= unit_max_files or chunk_bytes + sz > unit_max_bytes):
                 unit_idx += 1
                 units.append(_build_unit(unit_idx, rel_dir, chunk, root, prev_units_by_hash, prev_file_hashes))
@@ -257,9 +273,12 @@ def _build_unit(
     h = hashlib.sha256()
     for p in paths:
         rel = p.relative_to(root).as_posix()
-        fsha = sha256_file(p)
+        try:
+            fsha = sha256_file(p)
+            total_bytes += p.stat().st_size
+        except OSError:
+            continue
         file_hashes[rel] = fsha
-        total_bytes += p.stat().st_size
         h.update(f"{rel}:{fsha}\n".encode())
         if prev_file_hashes.get(rel) != fsha:
             changed_files.append(rel)
@@ -334,8 +353,8 @@ def _verify_finding_file_changed_on_disk(repo_root: Path, finding: dict[str, Any
         fpath = resolve_confined_path(repo_root, frel)
     except ValueError as exc:
         return {"finding_id": finding.get("id", ""), "file": frel, "reason": str(exc)}
-    if not fpath.is_file():
-        return {"finding_id": finding.get("id", ""), "file": frel, "reason": f"File no longer exists on disk: {frel}"}
+    if not is_confined_regular_file(repo_root, fpath):
+        return {"finding_id": finding.get("id", ""), "file": frel, "reason": f"File no longer exists or is a symlink on disk: {frel}"}
     current_sha = sha256_file(fpath)
     if orig_sha and current_sha == orig_sha:
         return {
@@ -539,7 +558,7 @@ def manage_convergence_block(
                     if lit_exc and frel:
                         try:
                             fpath = resolve_confined_path(root, frel)
-                            if fpath.is_file():
+                            if is_confined_regular_file(root, fpath):
                                 disk_text = fpath.read_text(encoding="utf-8", errors="replace")
                                 if lit_exc in disk_text:
                                     excerpt_warnings.append(
@@ -592,8 +611,18 @@ def manage_convergence_block(
     if norm_action == "start_audit":
         block["iteration"] += 1
         block["phase"] = "auditar"
-        block["status"] = UnitStatus.CANDIDATO.value
         block["can_advance"] = False
+        if blocking and block["iteration"] > block["max_iterations"]:
+            block["status"] = UnitStatus.BLOQUEADO.value
+            if _ledger_path(audit_dir, create=False).is_file():
+                update_unit_status(
+                    audit_dir,
+                    block_id,
+                    UnitStatus.BLOQUEADO.value,
+                    note=f"Circuit breaker tripped on start_audit iteration {block['iteration']} with {len(blocking)} open P0/P1.",
+                )
+        else:
+            block["status"] = UnitStatus.CANDIDATO.value
     elif norm_action == "mark_fixed":
         block["phase"] = "corregir"
         block["can_advance"] = False

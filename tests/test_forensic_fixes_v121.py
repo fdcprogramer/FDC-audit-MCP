@@ -44,10 +44,12 @@ def test_01_flat_array_schemas_direct_vs_mcp_parity_and_payload_budget(tmp_path:
     tools = {t.name: t for t in server.mcp._tool_manager.list_tools()}
     array_props_by_tool = {
         "audit_init_and_recon": ("scope", "exclude"),
+        "audit_record_finding": ("traffic_evidence_ids",),
         "audit_convergence_block": ("resolved_finding_ids",),
         "audit_clean_code_and_perf": ("scope",),
         "audit_polyglot_and_concurrency": ("scope",),
         "audit_security_whitebox": ("scope",),
+        "audit_security_redteam": ("scope", "authorized_hosts", "probe_paths"),
         "audit_frontend_uiux": ("scope",),
         "audit_functional_integrity": ("scope",),
     }
@@ -58,6 +60,14 @@ def test_01_flat_array_schemas_direct_vs_mcp_parity_and_payload_budget(tmp_path:
             schema = props[prop_name]
             assert schema.get("type") == "array", f"{tool_name}.{prop_name} must be flat array: {schema}"
             assert "anyOf" not in schema, f"{tool_name}.{prop_name} must not use nullable anyOf: {schema}"
+
+    # Verify audit_security_redteam has ZERO anyOf across ALL properties (including object headers)
+    rt_props = tools["audit_security_redteam"].parameters["properties"]
+    for pname, pdef in rt_props.items():
+        assert "anyOf" not in pdef, f"audit_security_redteam.{pname} must not use anyOf: {pdef}"
+    for hdr_prop in ("low_privilege_headers", "high_privilege_headers"):
+        assert rt_props[hdr_prop].get("type") == "object"
+        assert rt_props[hdr_prop].get("default") == {}
 
     repo = tmp_path / "flat_repo"
     (repo / "src").mkdir(parents=True)
@@ -193,7 +203,7 @@ def test_02_cyclonedx_v15_purl_sarif_fingerprints_and_multiline_pem_redaction(tm
 
     sarif1 = json.loads(sarif_raw)
     driver = sarif1["runs"][0]["tool"]["driver"]
-    assert driver["semanticVersion"] == "1.2.2"
+    assert driver["semanticVersion"] == "1.2.3"
     res1 = sarif1["runs"][0]["results"][0]
     assert res1["locations"][0]["physicalLocation"]["artifactLocation"]["uriBaseId"] == "%SRCROOT%"
     fp1 = res1["partialFingerprints"]["fdcAuditFindingHash/v1"]

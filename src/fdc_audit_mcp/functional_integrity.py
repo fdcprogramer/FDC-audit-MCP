@@ -242,12 +242,23 @@ def _count_required_positional_args(fn: ast.FunctionDef | ast.AsyncFunctionDef |
 
 
 def _function_returns_callable(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if fn.returns is not None:
+        ret_ann = ast.unparse(fn.returns)
+        if not any(tok in ret_ann for tok in ("Callable", "Any", "object")):
+            return False
+    inner_fn_names = {
+        n.name
+        for n in fn.body
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
     for node in _iter_function_scope(fn):
         if isinstance(node, ast.Return) and node.value is not None:
-            if isinstance(node.value, (ast.Lambda, ast.Name, ast.Attribute, ast.Call)):
+            if isinstance(node.value, ast.Lambda):
                 return True
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
-            return True
+            if isinstance(node.value, ast.Name) and node.value.id in inner_fn_names:
+                return True
+            if isinstance(node.value, ast.Call) and _dotted_name(node.value.func).split(".")[-1] == "partial":
+                return True
     return False
 
 
@@ -398,14 +409,14 @@ def _analyze_python_file_ui_and_truncation(
                     }
                 )
 
-    def _resolve_inherited_methods(cls_name: str, visited: set[str] | None = None) -> set[str]:
+    def _resolve_inherited_methods(cls_name: str, visited: set[str] | None = None, is_root: bool = True) -> set[str]:
         seen = visited or set()
         if cls_name in seen:
             return set()
         seen.add(cls_name)
-        methods = set(all_class_methods.get(cls_name, set()))
+        methods = set() if is_root else set(all_class_methods.get(cls_name, set()))
         for base in all_class_bases.get(cls_name, []):
-            methods |= _resolve_inherited_methods(base, seen)
+            methods |= _resolve_inherited_methods(base, seen, is_root=False)
         return methods
 
     def _check_function_quality(
@@ -855,8 +866,8 @@ def _analyze_web_buttons(
                     }
                 )
 
-    # 3. Unwired <button> tags
-    has_form = bool(re.search(r"<form\b", text, re.I))
+    # 3. Unwired <button> tags (using exact <form>...</form> spans)
+    form_spans = [(fm.start(), fm.end()) for fm in re.finditer(r"<form\b[\s\S]*?</form>", text, re.I)]
     for bm in _WEB_BUTTON_TAG_RE.finditer(text):
         attrs = bm.group(1) or ""
         if re.search(
@@ -870,7 +881,8 @@ def _analyze_web_buttons(
         btn_type = type_m.group(1).strip().lower() if type_m else ""
         if btn_type in {"submit", "reset"}:
             continue
-        if has_form and btn_type != "button":
+        inside_form = any(fs <= bm.start() <= fe for fs, fe in form_spans)
+        if inside_form and btn_type != "button":
             continue
         id_m = re.search(r"""\bid\s*=\s*["']([^"']+)["']""", attrs, re.I)
         if id_m:
@@ -991,30 +1003,38 @@ def _check_regressions_vs_git_head(
         # 2. Existing UI control lost its .connect(...) handler compared to HEAD
         for ctrl in sorted(head_sum["connected_controls"]):
             if ctrl in cur_sum["existing_controls"] and ctrl not in cur_sum["connected_controls"]:
+                ctrl_line = next(
+                    (idx for idx, ln in enumerate(cur_lines, 1) if ctrl in ln),
+                    1,
+                )
                 regressions.append(
                     {
                         "file": rel,
-                        "line": 1,
+                        "line": ctrl_line,
                         "kind": "ui_handler_disconnected_vs_head",
                         "severity": Severity.P1_ALTO.value,
                         "control": ctrl,
                         "message": f"UI control '{ctrl}' was wired via .connect() in HEAD, still exists, but lost its connection.",
-                        "excerpt": ctrl,
+                        "excerpt": cur_lines[ctrl_line - 1].strip()[:140] if ctrl_line <= len(cur_lines) else ctrl,
                     }
                 )
 
         # 3. CLI subcommand still registered in add_parser but lost its dispatch branch compared to HEAD
         for cmd in sorted(head_sum["dispatched_cli"]):
             if cmd in cur_sum["cli_parsers"] and cmd not in cur_sum["dispatched_cli"]:
+                cmd_line = next(
+                    (idx for idx, ln in enumerate(cur_lines, 1) if cmd in ln and "add_parser" in ln),
+                    1,
+                )
                 regressions.append(
                     {
                         "file": rel,
-                        "line": 1,
+                        "line": cmd_line,
                         "kind": "cli_subcommand_branch_dropped_vs_head",
                         "severity": Severity.P1_ALTO.value,
                         "command": cmd,
                         "message": f"CLI subcommand '{cmd}' was dispatched in HEAD, is still in add_parser(), but its handler branch disappeared.",
-                        "excerpt": cmd,
+                        "excerpt": cur_lines[cmd_line - 1].strip()[:140] if cmd_line <= len(cur_lines) else cmd,
                     }
                 )
 
@@ -1200,7 +1220,9 @@ def analyze_functional_integrity(
     pyproj = root / "pyproject.toml"
     if is_confined_regular_file(root, pyproj):
         try:
-            pdata = tomllib.loads(pyproj.read_text(encoding="utf-8"))
+            pyproj_raw = pyproj.read_text(encoding="utf-8")
+            pyproj_lines = pyproj_raw.splitlines()
+            pdata = tomllib.loads(pyproj_raw)
             proj = pdata.get("project") or {}
             for sec_name in ("scripts", "gui-scripts"):
                 for cmd_name, target_spec in (proj.get(sec_name) or {}).items():
@@ -1209,30 +1231,35 @@ def analyze_functional_integrity(
                     mod_str, attr_str = target_spec.split(":", 1)
                     mod_str = mod_str.strip()
                     top_attr = attr_str.strip().split(".")[0]
+                    ep_line = next(
+                        (idx for idx, ln in enumerate(pyproj_lines, 1) if cmd_name in ln and target_spec in ln),
+                        1,
+                    )
+                    ep_excerpt = pyproj_lines[ep_line - 1].strip()[:140] if ep_line <= len(pyproj_lines) else f'{cmd_name} = "{target_spec}"'
                     if mod_str not in module_exports:
                         broken_entrypoints_and_imports.append(
                             {
                                 "file": "pyproject.toml",
-                                "line": 1,
+                                "line": ep_line,
                                 "kind": "broken_pyproject_entrypoint",
                                 "severity": Severity.P0_CRITICO.value,
                                 "script": cmd_name,
                                 "target": target_spec,
                                 "message": f"CLI entrypoint '{cmd_name} = {target_spec}' references missing module '{mod_str}'.",
-                                "excerpt": f'{cmd_name} = "{target_spec}"',
+                                "excerpt": ep_excerpt,
                             }
                         )
                     elif not module_is_dynamic.get(mod_str, False) and top_attr not in module_exports[mod_str]:
                         broken_entrypoints_and_imports.append(
                             {
                                 "file": "pyproject.toml",
-                                "line": 1,
+                                "line": ep_line,
                                 "kind": "broken_pyproject_entrypoint",
                                 "severity": Severity.P0_CRITICO.value,
                                 "script": cmd_name,
                                 "target": target_spec,
                                 "message": f"CLI entrypoint '{cmd_name} = {target_spec}' references missing callable '{top_attr}' in '{mod_str}'.",
-                                "excerpt": f'{cmd_name} = "{target_spec}"',
+                                "excerpt": ep_excerpt,
                             }
                         )
         except Exception as exc:
@@ -1241,7 +1268,9 @@ def analyze_functional_integrity(
     pkg_json = root / "package.json"
     if is_confined_regular_file(root, pkg_json):
         try:
-            pkg_data = json.loads(pkg_json.read_text(encoding="utf-8"))
+            pkg_raw = pkg_json.read_text(encoding="utf-8")
+            pkg_lines = pkg_raw.splitlines()
+            pkg_data = json.loads(pkg_raw)
             bin_field = pkg_data.get("bin")
             bin_entries: list[tuple[str, str]] = []
             if isinstance(bin_field, str):
@@ -1255,16 +1284,21 @@ def analyze_functional_integrity(
                 except ValueError:
                     exists = False
                 if not exists:
+                    b_line = next(
+                        (idx for idx, ln in enumerate(pkg_lines, 1) if brel in ln),
+                        1,
+                    )
+                    b_excerpt = pkg_lines[b_line - 1].strip()[:140] if b_line <= len(pkg_lines) else f'"{bname}": "{brel}"'
                     broken_entrypoints_and_imports.append(
                         {
                             "file": "package.json",
-                            "line": 1,
+                            "line": b_line,
                             "kind": "broken_package_bin_entrypoint",
                             "severity": Severity.P0_CRITICO.value,
                             "script": bname,
                             "target": brel,
                             "message": f"package.json bin '{bname}' points to missing file '{brel}'.",
-                            "excerpt": f'"{bname}": "{brel}"',
+                            "excerpt": b_excerpt,
                         }
                     )
         except Exception as exc:

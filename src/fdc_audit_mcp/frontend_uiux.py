@@ -61,12 +61,17 @@ def wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     return round((hi + 0.05) / (lo + 0.05), 2)
 
 
+def _strip_css_comments_preserve_lines(text: str) -> str:
+    return re.sub(r"/\*[\s\S]*?\*/", lambda m: "\n" * m.group(0).count("\n"), text)
+
+
 def _check_style_block_contrast(
     text: str,
     rel: str,
     contrast_failures: list[dict[str, Any]],
 ) -> None:
-    for bm in re.finditer(r"\{([^{}]+)\}", text):
+    cleaned = _strip_css_comments_preserve_lines(text)
+    for bm in re.finditer(r"\{([^{}]+)\}", cleaned):
         block = bm.group(1)
         fg_m = re.search(
             r"(?<![a-z-])color\s*:\s*(#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3}))\b",
@@ -83,8 +88,8 @@ def _check_style_block_contrast(
                 continue
             ratio = wcag_contrast_ratio(fg_hex, bg_hex)
             if ratio < 4.5:
-                lineno = text[: bm.start()].count("\n") + 1
-                end_lineno = text[: bm.end()].count("\n") + 1
+                lineno = cleaned[: bm.start()].count("\n") + 1
+                end_lineno = cleaned[: bm.end()].count("\n") + 1
                 contrast_failures.append(
                     {
                         "file": rel,
@@ -177,14 +182,32 @@ def analyze_frontend_uiux(
             )
 
         if ext in {".html", ".jsx", ".tsx", ".vue", ".svelte"}:
-            depth = 0
+            card_depth = 0
             max_depth = 0
-            for line in lines:
-                opens = len(re.findall(r"<Card\b|class(?:Name)?=[\"'][^\"']*\bcard\b", line))
-                closes = len(re.findall(r"</Card>", line))
-                depth += opens
-                max_depth = max(max_depth, depth)
-                depth = max(0, depth - closes)
+            div_stack: list[bool] = []
+            for tm in re.finditer(r"<(/?)(Card|div)\b([^>]*)>", text):
+                is_close = tm.group(1) == "/"
+                tag_name = tm.group(2)
+                attrs = tm.group(3) or ""
+                is_self_close = attrs.rstrip().endswith("/")
+                if tag_name == "Card":
+                    if is_close:
+                        card_depth = max(0, card_depth - 1)
+                    elif not is_self_close:
+                        card_depth += 1
+                        max_depth = max(max_depth, card_depth)
+                else:
+                    if is_close:
+                        if div_stack:
+                            was_card = div_stack.pop()
+                            if was_card:
+                                card_depth = max(0, card_depth - 1)
+                    elif not is_self_close:
+                        is_card_div = bool(re.search(r"""class(?:Name)?\s*=\s*["'][^"']*\bcard\b""", attrs))
+                        div_stack.append(is_card_div)
+                        if is_card_div:
+                            card_depth += 1
+                            max_depth = max(max_depth, card_depth)
             if max_depth > 2:
                 card_nesting_issues.append({"file": rel, "max_card_depth": max_depth})
 

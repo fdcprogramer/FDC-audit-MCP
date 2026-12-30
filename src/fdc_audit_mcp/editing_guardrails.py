@@ -66,7 +66,7 @@ _SECRET_ADD_RE = re.compile(
 )
 
 _JS_IMPORT_RE = re.compile(
-    r"""(?:import\s+(?:(?P<names>[^;]+?)\s+from\s+)?|require\s*\(\s*)["'](?P<spec>[^"']+)["']"""
+    r"""(?:(?:import|export)\s+(?:(?P<names>[^;]+?)\s+from\s+)?|require\s*\(\s*)["'](?P<spec>[^"']+)["']"""
 )
 _JS_ROUTE_RE = re.compile(r"\b(?:app|router)\.(get|post|put|patch|delete|all|ws)\s*\(\s*[\"']([^\"']+)[\"']")
 _PHP_ROUTE_RE = re.compile(r"register_rest_route\s*\(\s*[\"']([^\"']+)[\"']\s*,\s*[\"']([^\"']+)[\"']")
@@ -125,6 +125,20 @@ def _extract_python_target_structure(tree: ast.Module) -> dict[str, Any]:
     exported: list[dict[str, Any]] = []
     schemas: list[dict[str, Any]] = []
     routes: list[dict[str, Any]] = []
+    router_prefixes: dict[str, str] = {}
+
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            if isinstance(node.value, ast.Call):
+                cname = (
+                    node.value.func.id
+                    if isinstance(node.value.func, ast.Name)
+                    else (node.value.func.attr if isinstance(node.value.func, ast.Attribute) else "")
+                )
+                if cname in {"APIRouter", "Blueprint"}:
+                    for kw in node.value.keywords:
+                        if kw.arg in {"prefix", "url_prefix"} and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            router_prefixes[node.targets[0].id] = kw.value.value.rstrip("/")
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -134,10 +148,14 @@ def _extract_python_target_structure(tree: ast.Module) -> dict[str, Any]:
                     method = dec.func.attr.lower()
                     if method in {"get", "post", "put", "patch", "delete", "route", "api_route", "websocket"}:
                         if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                            obj_name = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+                            prefix = router_prefixes.get(obj_name, "")
+                            raw_p = dec.args[0].value
+                            full_p = f"{prefix}{raw_p}" if prefix and not raw_p.startswith(prefix) else raw_p
                             routes.append(
                                 {
                                     "method": method.upper(),
-                                    "path": dec.args[0].value,
+                                    "path": full_p,
                                     "handler": node.name,
                                     "line": node.lineno,
                                 }

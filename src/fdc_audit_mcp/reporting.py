@@ -91,6 +91,14 @@ def build_sarif_v210(findings: list[dict[str, Any]]) -> dict[str, Any]:
                     "severity": f.get("severity"),
                     "potential_severity": f.get("potential_severity") or "",
                     "cvss_adjusted": f.get("cvss_adjusted"),
+                    "wstg_id": f.get("wstg_id") or "",
+                    "attack_id": f.get("attack_id") or "",
+                    "attack_name": f.get("attack_name") or "",
+                    "traffic_evidence_ids": [
+                        r.get("evidence_id")
+                        for r in (f.get("traffic_receipts") or [])
+                        if isinstance(r, dict) and r.get("evidence_id")
+                    ],
                 },
             }
         )
@@ -261,6 +269,23 @@ def generate_all_deliverables(
                         f"- **Domain / Category:** `{f.get('domain', '')}` / `{f.get('category', '')}` · **Status:** `{f.get('status', 'open')}`",
                         f"- **Verified Location:** `{ev.get('file', 'unknown')}:{ev.get('start_line', 1)}-{ev.get('end_line', 1)}` (SHA-256 `{str(ev.get('file_sha256') or '')[:12]}`)",
                         f"- **CWE / Adjusted CVSS v3.1:** `{f.get('cwe_id') or 'N/A'}` ({f.get('cwe_name') or '-'}) · Base `{f.get('cvss_base')}` → Adjusted `{f.get('cvss_adjusted')}`",
+                        *(
+                            [f"- **MITRE ATT&CK:** `{f.get('attack_id')}` ({f.get('attack_name') or '-'})"]
+                            if f.get("attack_id")
+                            else []
+                        ),
+                        *(
+                            [
+                                "- **Bound HTTP Traffic Receipts (SHA-256):** "
+                                + ", ".join(
+                                    f"`{r.get('evidence_id')}` ({r.get('method')} {r.get('path')} → {r.get('status_code')}, sha256 `{str(r.get('response_sha256') or '')[:12]}`)"
+                                    for r in (f.get("traffic_receipts") or [])
+                                    if isinstance(r, dict)
+                                )
+                            ]
+                            if f.get("traffic_receipts")
+                            else []
+                        ),
                         f"- **Reachability:** {f.get('reachability')}",
                         f"- **Input Control:** {f.get('input_control')}",
                         f"- **Impact:** {f.get('impact')}",
@@ -278,6 +303,23 @@ def generate_all_deliverables(
                         f"- **Dominio / Categoría:** `{f.get('domain', '')}` / `{f.get('category', '')}` · **Estado:** `{f.get('status', 'open')}`",
                         f"- **Ubicación verificada:** `{ev.get('file', 'unknown')}:{ev.get('start_line', 1)}-{ev.get('end_line', 1)}` (SHA-256 `{str(ev.get('file_sha256') or '')[:12]}`)",
                         f"- **CWE / CVSS v3.1 ajustado:** `{f.get('cwe_id') or 'N/A'}` ({f.get('cwe_name') or '-'}) · Base `{f.get('cvss_base')}` → Ajustado `{f.get('cvss_adjusted')}`",
+                        *(
+                            [f"- **MITRE ATT&CK:** `{f.get('attack_id')}` ({f.get('attack_name') or '-'})"]
+                            if f.get("attack_id")
+                            else []
+                        ),
+                        *(
+                            [
+                                "- **Recibos HTTP Vinculados (SHA-256):** "
+                                + ", ".join(
+                                    f"`{r.get('evidence_id')}` ({r.get('method')} {r.get('path')} → {r.get('status_code')}, sha256 `{str(r.get('response_sha256') or '')[:12]}`)"
+                                    for r in (f.get("traffic_receipts") or [])
+                                    if isinstance(r, dict)
+                                )
+                            ]
+                            if f.get("traffic_receipts")
+                            else []
+                        ),
                         f"- **Alcanzabilidad:** {f.get('reachability')}",
                         f"- **Control de entrada:** {f.get('input_control')}",
                         f"- **Impacto:** {f.get('impact')}",
@@ -396,10 +438,11 @@ def generate_all_deliverables(
         ]
     )
     if not missing_pillars and not untested_units:
+        total_pillars = len(CANONICAL_PILLARS)
         report_lines.append(
-            "_All 7 inspection pillars have execution receipts and all ledger units are covered._\n"
+            f"_All {total_pillars} inspection pillars have execution receipts and all ledger units are covered._\n"
             if is_en
-            else "_Los 7 pilares de inspección tienen recibo de ejecución y todas las unidades del libro mayor figuran cubiertas._\n"
+            else f"_Los {total_pillars} pilares de inspección tienen recibo de ejecución y todas las unidades del libro mayor figuran cubiertas._\n"
         )
     else:
         for mp in missing_pillars:

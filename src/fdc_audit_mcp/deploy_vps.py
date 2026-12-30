@@ -87,7 +87,8 @@ def audit_deploy_and_migrations(repo_root: Path) -> dict[str, Any]:
             or "prisma/migrations" in low_rel
         )
         if is_migration:
-            for idx, line in enumerate(lines, 1):
+            sql_no_block = re.sub(r"/\*[\s\S]*?\*/", lambda m: "\n" * m.group(0).count("\n"), text)
+            for idx, line in enumerate(sql_no_block.splitlines(), 1):
                 if line.lstrip().startswith("--"):
                     continue
                 for kind, rx in _DESTRUCTIVE_SQL_PATTERNS:
@@ -440,10 +441,19 @@ def inspect_vps_and_manifest(
                 except Exception as exc:
                     vps_info["tls"] = {"error": str(exc)}
 
-            # Security headers + duplicate header count + safe read-only exposure probes
+            # Security headers + duplicate header count + safe read-only exposure probes (IP-pinned to prevent DNS rebinding)
             try:
+                pinned_ip = pinned_ips[0] if pinned_ips else (parsed.hostname or "")
+                ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+                port_part = f":{parsed.port}" if parsed.port else ""
+                path_part = parsed.path or "/"
+                query_part = f"?{parsed.query}" if parsed.query else ""
+                pinned_base = f"{parsed.scheme}://{ip_host}{port_part}"
+                pinned_url = f"{pinned_base}{path_part}{query_part}"
+                req_headers = {"Host": parsed.netloc} if parsed.netloc else {}
+                req_ext = {"sni_hostname": parsed.hostname} if parsed.scheme == "https" and parsed.hostname else {}
                 with httpx.Client(follow_redirects=False, trust_env=False, timeout=10.0) as client:
-                    r = client.get(target_url)
+                    r = client.get(pinned_url, headers=req_headers, extensions=req_ext)
                     hdr_counts: dict[str, int] = {}
                     for k, _v in r.headers.multi_items():
                         lk = k.lower()
@@ -457,13 +467,12 @@ def inspect_vps_and_manifest(
                     vps_info["duplicate_security_headers"] = dup_hdrs
 
                     # Safe read-only accidental exposure checks
-                    base = f"{parsed.scheme}://{parsed.netloc}"
                     exposures = []
                     for probe in ("/.git/HEAD", "/.env"):
-                        pr = client.get(base + probe)
+                        pr = client.get(pinned_base + probe, headers=req_headers, extensions=req_ext)
                         if pr.status_code == 200 and (
                             ("ref: refs/" in pr.text and probe == "/.git/HEAD")
-                            or ("=" in pr.text and probe == "/.env")
+                            or ("=" in pr.text and "<html" not in pr.text.lower() and probe == "/.env")
                         ):
                             exposures.append({"path": probe, "status": pr.status_code, "exposed": True})
                     vps_info["accidental_exposures"] = exposures
