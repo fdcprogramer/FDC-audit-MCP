@@ -28,6 +28,7 @@ from .deploy_vps import audit_deploy_and_migrations as _audit_deploy_and_migrati
 from .deploy_vps import inspect_vps_and_manifest
 from .editing_guardrails import floor_guard_diff, preflight_edit_impact
 from .frontend_uiux import analyze_frontend_uiux
+from .functional_integrity import analyze_functional_integrity
 from .ledger import (
     init_or_update_coverage_ledger,
     manage_convergence_block,
@@ -44,6 +45,7 @@ from .models import (
     EditGuardrailsOutput,
     ExposureLiteral,
     FrontendUiuxOutput,
+    FunctionalIntegrityOutput,
     GuardrailsModeLiteral,
     InitReconOutput,
     InspectVpsOutput,
@@ -94,7 +96,11 @@ SERVER_INSTRUCTIONS = (
     "4. Convergencia física anti-trampa y protección de manifiesto: `audit_convergence_block` comprueba que el "
     "SHA-256 en disco cambió y corre `floor_guard` antes de cerrar hallazgos P0/P1; `audit_inspect_vps_and_manifest` "
     "usa `manifest_action='skip'` por defecto para no sobrescribir manifiestos previos.\n"
-    "5. Edición asistida segura y recursos bajo demanda: usa `edit_assisted_guardrails(mode='preflight')` antes de "
+    "5. Integridad funcional (anti-rotura de botones, comandos y funciones truncadas): ejecuta "
+    "`audit_functional_integrity` (con `run_project_tests=True` cuando desees validar la suite real) para "
+    "detectar botones/acciones sin handler, slots rotos o con aridad incompatible, funciones truncadas/huecas, "
+    "comandos/atajos desconectados (incluido KGlobalAccel), entrypoints/imports rotos y regresiones frente a `HEAD`.\n"
+    "6. Edición asistida segura y recursos bajo demanda: usa `edit_assisted_guardrails(mode='preflight')` antes de "
     "editar, `mode='floor_guard'` después de editar, y consulta `audit://ledger/summary`, `audit://findings/open` "
     "y `audit://env/tools-status` para estado compacto sin saturar la ventana de contexto."
 )
@@ -799,6 +805,73 @@ def audit_inspect_vps_and_manifest(
     return res  # type: ignore[return-value]
 
 
+@mcp.tool(
+    name="audit_functional_integrity",
+    description=(
+        "Functional & Behavioral Integrity: Verify the application will not break at runtime — detects unwired UI "
+        "buttons/actions/shortcuts (Qt PySide6/PyQt6, Tkinter, React/Vue/HTML), broken or mismatched signal/slot "
+        "handlers, accidental immediate calls in .connect(fn()), truncated/hollow functions & LLM ellipsis markers, "
+        "broken return contracts, unhandled CLI/IPC/KGlobalAccel commands, unmounted API routers, broken entrypoints "
+        "& internal imports, regressions vs git HEAD, and optionally runs the project's test suite headlessly."
+    ),
+    annotations=_READ_ONLY_LOCAL,
+    structured_output=True,
+)
+def audit_functional_integrity(
+    repo_root: Annotated[str, Field(description="Path to the target repository root directory.")],
+    scope: Annotated[
+        tuple[str, ...],
+        BeforeValidator(normalize_str_tuple),
+        Field(description="Optional list of relative subdirectories/files to scan."),
+    ] = (),
+    run_project_tests: Annotated[
+        bool,
+        Field(description="Whether to execute the repository's native test suite headlessly (QT_QPA_PLATFORM=offscreen)."),
+    ] = False,
+    test_timeout_seconds: Annotated[
+        int,
+        Field(description="Maximum timeout in seconds when run_project_tests=True (default 90)."),
+    ] = 90,
+    compare_git_head: Annotated[
+        bool,
+        Field(description="Whether to compare modified Python files against git HEAD to catch hollowed functions or disconnected UI handlers."),
+    ] = True,
+    audit_dir: Annotated[
+        str,
+        Field(description="Directory where execution receipts are recorded (default '.fdc-audit')."),
+    ] = ".fdc-audit",
+) -> FunctionalIntegrityOutput:
+    root, out = _bind_session_context(repo_root, audit_dir)
+    res = analyze_functional_integrity(
+        root,
+        scope=scope,
+        run_project_tests=run_project_tests,
+        test_timeout_seconds=test_timeout_seconds,
+        compare_git_head=compare_git_head,
+    )
+    record_pillar_execution(
+        out,
+        tool_name="audit_functional_integrity",
+        pillar_id="pillar_8_functional_integrity",
+        scope=scope,
+        items_inspected=int(res.get("files_analyzed", 0)),
+    )
+    return FunctionalIntegrityOutput(
+        files_analyzed=int(res.get("files_analyzed", 0)),
+        functional_health_passed=bool(res.get("functional_health_passed", False)),
+        total_issues=int(res.get("total_issues", 0)),
+        blocking_issues_count=int(res.get("blocking_issues_count", 0)),
+        metrics=dict(res.get("metrics") or {}),
+        unwired_ui_controls=list(res.get("unwired_ui_controls") or []),
+        broken_event_handlers=list(res.get("broken_event_handlers") or []),
+        truncated_or_hollow_functions=list(res.get("truncated_or_hollow_functions") or []),
+        broken_commands_and_shortcuts=list(res.get("broken_commands_and_shortcuts") or []),
+        broken_entrypoints_and_imports=list(res.get("broken_entrypoints_and_imports") or []),
+        regressions_vs_git_head=list(res.get("regressions_vs_git_head") or []),
+        test_execution=dict(res.get("test_execution") or {}),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Assisted Code-Editing Guardrails & Pillar 8 Deliverables
 # ---------------------------------------------------------------------------
@@ -1022,7 +1095,11 @@ def resource_features() -> str:
         "keyboard/ARIA, focus rings, tokens, card nesting, `tabular-nums`, states, CLS, and GPU-safe animations.\n"
         "7. **Deployment, Migrations & VPS:** Expand-Contract migrations, `.env.example` parity, Dockerfile/Compose "
         "(`DOCKER-USER`)/Nginx (`COUNT=1`)/systemd hardening, read-only TLS/headers checks, and safe-by-default SHA-256 manifest (`manifest_action='skip'`).\n"
-        "8. **Deliverables & Assisted Editing Guardrails:** bilingual (`es`/`en`) Forensic Report (with Actually Audited vs Untested Surface), "
+        "8. **Functional & Behavioral Integrity (`audit_functional_integrity`):** verifies unwired UI buttons/actions "
+        "(Qt/Tkinter/Web), broken or arity-mismatched signal/slot handlers, truncated/hollow functions & LLM ellipsis "
+        "markers, broken return contracts, unhandled CLI/IPC/KGlobalAccel commands, broken entrypoints/internal imports, "
+        "regressions vs `git HEAD`, and optional headless project test execution.\n"
+        "9. **Deliverables & Assisted Editing Guardrails:** bilingual (`es`/`en`) Forensic Report (with Actually Audited vs Untested Surface), "
         "Adaptive PRR Runbook, SARIF v2.1.0, Session Journal, structural AST Blast-Radius `preflight`, and unbreakable `floor_guard`.\n"
     )
 
@@ -1064,7 +1141,8 @@ def prompt_auditoria_completa_convergente(
         f"Ejecuta una auditoría completa convergente (8 pilares) sobre `{repo_root}` escribiendo artefactos en `{audit_dir}`:\n"
         "1. Llama `audit_init_and_recon` y `audit_generate_sbom`.\n"
         "2. Ejecuta en paralelo los analizadores deterministas pasando el mismo `audit_dir`: `audit_clean_code_and_perf`, "
-        "`audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_frontend_uiux`, `audit_deploy_and_migrations`, `audit_check_version_docs`.\n"
+        "`audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_frontend_uiux`, `audit_deploy_and_migrations`, "
+        "`audit_check_version_docs` y `audit_functional_integrity` (con `run_project_tests=True` para validar ejecución real).\n"
         "3. Para cada bloque del libro mayor (`coverage-ledger.json`), controla el ciclo con `audit_convergence_block` "
         "(`start_audit` -> corregir en disco -> `re_audit`): por cada candidato ejecuta `audit_disprove_candidate` con "
         "`literal_excerpt` (o `audit_verify_evidence` + `audit_disprove_candidate`) para obtener el `verification_token` "
@@ -1088,7 +1166,7 @@ def prompt_auditoria_rapida_diff(
         f"1. Llama `edit_assisted_guardrails(mode='floor_guard', repo_root='{repo_root}', base_ref='{base_ref}')` para detectar "
         "supresiones, tests omitidos/eliminados, archivos sin rastrear (`??`), relajación en `CONSTRAINTS.md` o errores AST.\n"
         "2. Para cada archivo modificado o nuevo de alto riesgo, ejecuta `edit_assisted_guardrails(mode='preflight')` para mapear su radio de impacto.\n"
-        f"3. Corre `audit_security_whitebox` y `audit_clean_code_and_perf` acotados a los archivos tocados (`scope=[...]`, `audit_dir='{audit_dir}'`).\n"
+        f"3. Corre `audit_security_whitebox`, `audit_clean_code_and_perf` y `audit_functional_integrity` acotados a los archivos tocados (`scope=[...]`, `audit_dir='{audit_dir}'`).\n"
         f"4. Valida cualquier candidato con `audit_disprove_candidate(literal_excerpt=...)` para emitir `verification_token` y persiste en `{audit_dir}` con `audit_record_finding`."
     )
 

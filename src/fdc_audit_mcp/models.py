@@ -186,7 +186,7 @@ def normalize_str_tuple(val: Any) -> Any:
                 parsed = json.loads(s)
                 if isinstance(parsed, list):
                     return tuple(str(x).strip() for x in parsed if x is not None and str(x).strip())
-            except Exception:
+            except (json.JSONDecodeError, ValueError):
                 pass
         return (s,)
     if isinstance(val, (Sequence, set, frozenset)):
@@ -491,6 +491,21 @@ class DeliverablesOutput(TypedDict, total=False):
     report_language: str
     deliverables: dict[str, str]
     summary: dict[str, Any]
+
+
+class FunctionalIntegrityOutput(TypedDict, total=False):
+    files_analyzed: int
+    functional_health_passed: bool
+    total_issues: int
+    blocking_issues_count: int
+    metrics: dict[str, int]
+    unwired_ui_controls: list[dict[str, Any]]
+    broken_event_handlers: list[dict[str, Any]]
+    truncated_or_hollow_functions: list[dict[str, Any]]
+    broken_commands_and_shortcuts: list[dict[str, Any]]
+    broken_entrypoints_and_imports: list[dict[str, Any]]
+    regressions_vs_git_head: list[dict[str, Any]]
+    test_execution: dict[str, Any]
 
 
 def utc_now_iso() -> str:

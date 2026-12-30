@@ -49,6 +49,7 @@ def test_01_flat_array_schemas_direct_vs_mcp_parity_and_payload_budget(tmp_path:
         "audit_polyglot_and_concurrency": ("scope",),
         "audit_security_whitebox": ("scope",),
         "audit_frontend_uiux": ("scope",),
+        "audit_functional_integrity": ("scope",),
     }
 
     for tool_name, prop_names in array_props_by_tool.items():
@@ -192,7 +193,7 @@ def test_02_cyclonedx_v15_purl_sarif_fingerprints_and_multiline_pem_redaction(tm
 
     sarif1 = json.loads(sarif_raw)
     driver = sarif1["runs"][0]["tool"]["driver"]
-    assert driver["semanticVersion"] == "1.2.1"
+    assert driver["semanticVersion"] == "1.2.2"
     res1 = sarif1["runs"][0]["results"][0]
     assert res1["locations"][0]["physicalLocation"]["artifactLocation"]["uriBaseId"] == "%SRCROOT%"
     fp1 = res1["partialFingerprints"]["fdcAuditFindingHash/v1"]

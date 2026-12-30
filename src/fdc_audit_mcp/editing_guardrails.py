@@ -55,6 +55,11 @@ _VACUOUS_ASSERT_RE = re.compile(
     r"^\s*(?:assert\s+True\b|self\.assertTrue\(\s*True\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\)|expect\(\s*true\s*\)\.toBeTruthy\(\s*\))"
 )
 _STUB_RE = re.compile(r"\b(raise\s+NotImplementedError|TODO:\s*implement|FIXME:)")
+_LLM_TRUNCATION_MARKER_RE = re.compile(
+    r"^\s*(?:#|//|/\*+)\s*\.\.\.\s*"
+    r"(?:existing|rest\s+of|resto\s+del|remaining|omitted|c[oó]digo\s+existente|implementaci[oó]n)",
+    re.IGNORECASE,
+)
 _DEBUG_ADD_RE = re.compile(r"^\s*(print\s*\(|console\.log\s*\(|debugger\s*;|breakpoint\s*\(|pdb\.set_trace\s*\()")
 _SECRET_ADD_RE = re.compile(
     r"(AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36})"
@@ -491,6 +496,10 @@ def _scan_added_line(
     if _STUB_RE.search(body):
         violations.append(
             {"kind": "new_stub_or_not_implemented", "file": cur_file, "line_excerpt": strip_ansi_and_truncate(body.strip(), 120)}
+        )
+    if _LLM_TRUNCATION_MARKER_RE.match(body):
+        violations.append(
+            {"kind": "llm_code_truncation_marker", "file": cur_file, "line_excerpt": strip_ansi_and_truncate(body.strip(), 120)}
         )
     if _DEBUG_ADD_RE.search(body) and not is_test_file(cur_file):
         violations.append(

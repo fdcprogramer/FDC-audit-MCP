@@ -24,7 +24,7 @@ All tools default to `audit_dir=".fdc-audit"` (confined inside `repo_root` when 
 
 1. **Recon & Ledger:** Run `audit_init_and_recon` (partitions all files into SHA-256 units in `coverage-ledger.json` without truncating) and `audit_generate_sbom` (CycloneDX v1.5).
 2. **Deterministic Multi-Domain Scans:** Run in parallel as applicable (passing the same `audit_dir`):
-   - `audit_clean_code_and_perf`, `audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_frontend_uiux`, `audit_deploy_and_migrations`, `audit_check_version_docs`, `audit_inspect_vps_and_manifest` (defaults to `manifest_action="skip"` to protect existing manifests).
+   - `audit_clean_code_and_perf`, `audit_polyglot_and_concurrency`, `audit_security_whitebox`, `audit_frontend_uiux`, `audit_deploy_and_migrations`, `audit_check_version_docs`, `audit_functional_integrity` (UI/button wiring, anti-truncation, commands/shortcuts, entrypoints/imports, `git HEAD` regressions & optional `run_project_tests=True`), `audit_inspect_vps_and_manifest` (defaults to `manifest_action="skip"` to protect existing manifests).
 3. **Cryptographic Anti-Hallucination & Disprove Pass:** For every candidate finding:
    - Pass `literal_excerpt` directly into `audit_disprove_candidate` (1-step) or call `audit_verify_evidence` followed by `audit_disprove_candidate` on the exact same tuple (2-step) to mint the mandatory session **`verification_token`**.
    - Record with `audit_record_finding(..., verification_token=...)` enforcing the strict 3-state verdict (`confirmado` requiring `reachability`, `input_control`, `impact`, `remediation` + automatic *Prove-It* scaffold on P0/P1; `requiere_validacion` requiring non-empty `holds_if`; `rechazado` citing disk-verified `file:line`).

@@ -587,7 +587,7 @@ def test_stdio_mcp_protocol_annotations_prompts_resources_and_cli(tmp_path: Path
         proc.stdin.flush()
         list_resp = json.loads(proc.stdout.readline())
         tools = list_resp["result"]["tools"]
-        assert len(tools) == 16
+        assert len(tools) == 17
         for t in tools:
             assert t.get("annotations") is not None, f"Missing ToolAnnotations on {t['name']}"
             assert "readOnlyHint" in t["annotations"]

@@ -20,6 +20,7 @@ from .clean_code_perf import analyze_clean_code_and_perf
 from .deploy_vps import audit_deploy_and_migrations
 from .editing_guardrails import floor_guard_diff
 from .frontend_uiux import analyze_frontend_uiux
+from .functional_integrity import analyze_functional_integrity
 from .ledger import init_or_update_coverage_ledger, record_pillar_execution
 from .models import ReportLanguage, Severity, normalize_severity
 from .polyglot_contracts import analyze_polyglot_and_concurrency
@@ -161,6 +162,7 @@ def _cmd_check(
         ui = analyze_frontend_uiux(repo_root)
         dep = audit_deploy_and_migrations(repo_root)
         vdocs = check_version_docs(repo_root)
+        func_int = analyze_functional_integrity(repo_root, compare_git_head=not no_floor_guard)
         if not no_floor_guard and (repo_root / ".git").exists():
             fg = floor_guard_diff(repo_root)
         else:
@@ -263,6 +265,36 @@ def _cmd_check(
             if rec:
                 recorded.append(rec)
 
+        for bucket_name in (
+            "broken_entrypoints_and_imports",
+            "unwired_ui_controls",
+            "broken_event_handlers",
+            "truncated_or_hollow_functions",
+            "broken_commands_and_shortcuts",
+            "regressions_vs_git_head",
+        ):
+            for hit in func_int.get(bucket_name, []):
+                sev = str(hit.get("severity") or Severity.P2_MEDIO.value)
+                if sev not in {Severity.P0_CRITICO.value, Severity.P1_ALTO.value}:
+                    continue
+                rec = _record_deterministic_hit(
+                    audit_dir,
+                    repo_root,
+                    finding_id=next_id(),
+                    title=f"Functional integrity ({hit['kind']}): {str(hit.get('message', ''))[:70]}",
+                    domain="functional_integrity",
+                    category=str(hit.get("kind", "functional_integrity")),
+                    severity=sev,
+                    file_rel=str(hit.get("file", "")),
+                    line=int(hit.get("line", 1)),
+                    excerpt=str(hit.get("excerpt", "")),
+                    summary=str(hit.get("message", "")),
+                    remediation="Restore complete function logic, UI/button handler wiring, or command/entrypoint dispatch and add a regression test.",
+                    report_language=report_language,
+                )
+                if rec:
+                    recorded.append(rec)
+
         if audit_dir_arg:
             record_pillar_execution(audit_dir, tool_name="audit_check_version_docs", pillar_id="pillar_1_version_and_verification", items_inspected=len(vdocs.get("declared_versions") or {}))
             record_pillar_execution(audit_dir, tool_name="audit_generate_sbom", pillar_id="pillar_2_recon_and_sbom", tool_notes=sbom.get("tool_notes"), items_inspected=int(sbom.get("component_count", 0)))
@@ -271,6 +303,7 @@ def _cmd_check(
             record_pillar_execution(audit_dir, tool_name="audit_security_whitebox", pillar_id="pillar_5_security_whitebox", tool_notes=sec.get("tool_notes"), items_inspected=int(sec.get("domain_hits_count", 0)))
             record_pillar_execution(audit_dir, tool_name="audit_frontend_uiux", pillar_id="pillar_6_frontend_uiux", items_inspected=int(ui.get("ui_files_analyzed", 0)) + int(ui.get("qss_files_analyzed", 0)))
             record_pillar_execution(audit_dir, tool_name="audit_deploy_and_migrations", pillar_id="pillar_7_deploy_and_vps", items_inspected=len(dep.get("migration_expand_contract_risks") or []) + len(dep.get("infra_hardening_issues") or []))
+            record_pillar_execution(audit_dir, tool_name="audit_functional_integrity", pillar_id="pillar_8_functional_integrity", items_inspected=int(func_int.get("files_analyzed", 0)))
             generate_all_deliverables(
                 repo_root,
                 audit_dir,
@@ -298,6 +331,7 @@ def _cmd_check(
             "floor_guard_violations": fg.get("violations", []),
             "floor_guard_syntax_errors": fg.get("syntax_errors", []),
             "version_deprecations": vdocs.get("total_hits", 0),
+            "functional_issues": func_int.get("total_issues", 0),
             "polyglot_orphan_calls": len(poly.get("orphan_frontend_api_calls", [])),
             "sarif_path": sarif_written,
             "passed": passed,

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fdc-audit"
-version = "1.2.1"
+version = "1.2.2"
 description = "Cross-platform Full-Application Audit, White-Box Security & Assisted Code-Editing MCP Server + CLI (Anti-Hallucination, Cryptographic Anti-Skip Gate, Coverage Ledger, CycloneDX SBOM, SARIF v2.1.0, PRR)"
 readme = "README.md"
 requires-python = ">=3.11"

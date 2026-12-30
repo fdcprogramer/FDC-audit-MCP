@@ -66,6 +66,12 @@ CANONICAL_PILLARS: tuple[dict[str, Any], ...] = (
         "label_en": "Pillar 7 — Expand-Contract Migrations, Infrastructure & SHA-256 Manifest",
         "tools": ["audit_deploy_and_migrations", "audit_inspect_vps_and_manifest"],
     },
+    {
+        "id": "pillar_8_functional_integrity",
+        "label_es": "Pilar Funcional — Integridad de Botones/UI, Comandos, Atajos y Anti-Truncado",
+        "label_en": "Functional Pillar — UI/Button Wiring, Commands, Shortcuts & Anti-Truncation",
+        "tools": ["audit_functional_integrity"],
+    },
 )
 
 

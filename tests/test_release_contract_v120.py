@@ -27,6 +27,7 @@ EXPECTED_16_TOOLS = {
     "audit_security_whitebox",
     "audit_primitives_and_chains",
     "audit_frontend_uiux",
+    "audit_functional_integrity",
     "audit_deploy_and_migrations",
     "audit_inspect_vps_and_manifest",
     "edit_assisted_guardrails",
@@ -391,8 +392,8 @@ def test_07_deliverables_marks_missing_pillars_as_untested_surface(tmp_path: Pat
 def test_08_version_single_source_matches_pyproject_and_server_instructions() -> None:
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     pyproject_ver = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]["version"]
-    assert pyproject_ver == "1.2.1"
-    assert fdc_audit_mcp.__version__ == "1.2.1"
+    assert pyproject_ver == "1.2.2"
+    assert fdc_audit_mcp.__version__ == "1.2.2"
     assert fdc_audit_mcp.__version__ == pyproject_ver
     assert f"v{fdc_audit_mcp.__version__}" in server.SERVER_INSTRUCTIONS
     assert f"v{fdc_audit_mcp.__version__}" in (server.mcp.instructions or "")

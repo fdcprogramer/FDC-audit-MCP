@@ -40,7 +40,12 @@
 ### 7. Despliegue, Migraciones *Expand-Contract* y VPS
 - Auditoría de migraciones SQL/ORM contra operaciones destructivas (`DROP`, `TRUNCATE`, `NOT NULL` sin `DEFAULT`, índices sin `CONCURRENTLY`), paridad `.env.example`, hardening de `Dockerfile`, `docker-compose.yml` (riesgo `DOCKER-USER`), `Nginx`/`Caddy` (cabeceras de seguridad duplicadas `COUNT=1` y bloqueo de `/.git`), `systemd`, inspección solo-lectura TLS/HTTP con guardia anti-SSRF (IPv4/IPv6/NAT64 + `allow_private_target=False` por defecto), confinamiento de `log_file` y manifiesto criptográfico `SHA-256` dual (JSON + `sha256sum`) seguro por defecto (`manifest_action="skip"`).
 
-### 8. Reportes Bilingües (`es`/`en`), Cobertura Verificada (`executed-pillars.json`), SARIF v2.1.0 y Guardrails de Edición Asistida
+### 8. Integridad Funcional y de Comportamiento (`audit_functional_integrity`)
+- **Botones, acciones y eventos UI (Qt `PySide6`/`PyQt6`, Tkinter y Web `JSX`/`TSX`/`Vue`/`Svelte`/`HTML`):** detecta controles interactivos sin handler conectado, invocaciones accidentales inmediatas en `.connect(self.fn())`, slots inexistentes, handlers vacíos (`pass`/`lambda: None`/`onClick={() => {}}`) y desajustes de aridad señal→slot.
+- **Anti-truncado de funciones:** detecta comentarios de omisión LLM (`# ... existing code`), funciones/métodos huecos (`pass`/`...`), funciones tipadas sin retorno válido, expresiones colgantes sin `return` y `except Exception: pass` silenciosos.
+- **Comandos, atajos, entrypoints e imports internos:** detecta banderas inactivas de `KGlobalAccel.setShortcut` (`uint32 4` en lugar de `uint32 6`), constantes `COMANDO_*` huérfanas, señales personalizadas emitidas sin `.connect()`, atajos duplicados, subcomandos `argparse`/`click`/`typer` sin despacho o huecos, routers `APIRouter`/`Blueprint` sin montar, entrypoints rotos en `pyproject.toml`/`package.json`, imports internos a módulos/símbolos inexistentes, regresiones estructurales frente a `git HEAD` y ejecución opcional de la suite de pruebas del proyecto en modo headless (`QT_QPA_PLATFORM=offscreen`).
+
+### 9. Reportes Bilingües (`es`/`en`), Cobertura Verificada (`executed-pillars.json`), SARIF v2.1.0 y Guardrails de Edición Asistida
 - **`audit_dir=".fdc-audit"` estandarizado y `executed-pillars.json`:** todas las herramientas usan `.fdc-audit` por defecto (confinado en `repo_root` si es ruta relativa) y registran recibos reales de ejecución; el Reporte Forense construye con exactitud la sección **Superficie Realmente Auditada vs. Superficie No Probada**.
 - **`report_language: Literal["es", "en"] = "es"`:** mantiene claves JSON/SARIF/CycloneDX en inglés estándar consistente y genera los informes humanos (`REPORTE_FORENSE_AUDITORIA.md`, `RUNBOOK_DESPLIEGUE_VPS.md`, `BITACORA_SESIONES.md`) en español o inglés, adaptando el Runbook PRR al perfil detectado (*Web/VPS* vs. *Escritorio/Local*).
 - **Radio de impacto real (`edit_assisted_guardrails(mode="preflight")`):** resuelve por AST importadores directos, re-exportadores, llamadores del símbolo con contexto, rutas API y consumidores frontend (`fetch`/`axios`) afectados, y la lista exacta de pruebas a ejecutar (incluyendo convenciones `tests/` y `pruebas/`).
@@ -50,7 +55,7 @@
 
 ## Aprovechamiento Completo del Protocolo MCP
 
-- **16 herramientas con `ToolAnnotations` oficiales** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) y esquemas de salida tipados (`outputSchema` / `structuredContent`).
+- **17 herramientas con `ToolAnnotations` oficiales** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) y esquemas de salida tipados (`outputSchema` / `structuredContent`).
 - **4 prompts nativos (`@mcp.prompt`):**
   1. `auditoria_completa_convergente` — ejecuta los 8 pilares por bloques hasta dejar `0` hallazgos bloqueantes P0/P1.
   2. `auditoria_rapida_diff` — audita solo cambios recientes (`git diff` + archivos sin rastrear) con validación adversarial y Floor Guard.
