@@ -1,4 +1,4 @@
-# Arquitectura Técnica — FDC Audit (`fdc-audit` v1.2.3)
+# Arquitectura Técnica — FDC Audit (`fdc-audit` v1.2.4)
 
 Este documento describe el diseño interno, el blindaje criptográfico anti-alucinación, el modo dual MCP + CLI y los invariantes multiplataforma de `fdc-audit`.
 

@@ -22,11 +22,10 @@ from .models import (
     utc_now_iso,
 )
 from .safe_exec import (
-    SAFE_GIT_PREFIX,
+    git_head_sha,
     is_confined_regular_file,
     iter_repo_files,
     resolve_confined_path,
-    run_cmd_safe,
     sha256_file,
 )
 
@@ -174,11 +173,6 @@ def record_pillar_execution(
     return out
 
 
-def _git_head_sha(repo_root: Path) -> str:
-    res, _ = run_cmd_safe([*SAFE_GIT_PREFIX, "rev-parse", "--verify", "HEAD"], cwd=repo_root, timeout=10)
-    return res["stdout"].strip() if res["ok"] else "no-git"
-
-
 def init_or_update_coverage_ledger(
     repo_root: Path,
     audit_dir: Path,
@@ -245,7 +239,7 @@ def init_or_update_coverage_ledger(
     ledger = {
         "schema_version": "1.2.1",
         "repo_root": str(root),
-        "git_head": _git_head_sha(root),
+        "git_head": git_head_sha(root),
         "updated_at": utc_now_iso(),
         "scope": list(scope_tuple) if scope_tuple else ["."],
         "exclude": list(excl_tuple) if excl_tuple else [],
@@ -311,6 +305,7 @@ def update_unit_status(
     status: str,
     note: str = "",
 ) -> dict[str, Any]:
+    """Update the status and optional note of a coverage-ledger unit and refresh status counts."""
     mapped = unit_status_to_ledger_value(status)
     if mapped not in {s.value for s in UnitStatus}:
         return {"ok": False, "error": f"Invalid status '{status}'."}

@@ -393,8 +393,8 @@ def test_07_deliverables_marks_missing_pillars_as_untested_surface(tmp_path: Pat
 def test_08_version_single_source_matches_pyproject_and_server_instructions() -> None:
     pyproject_path = Path(__file__).resolve().parent.parent / "pyproject.toml"
     pyproject_ver = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"]["version"]
-    assert pyproject_ver == "1.2.3"
-    assert fdc_audit_mcp.__version__ == "1.2.3"
+    assert pyproject_ver == "1.2.4"
+    assert fdc_audit_mcp.__version__ == "1.2.4"
     assert fdc_audit_mcp.__version__ == pyproject_ver
     assert f"v{fdc_audit_mcp.__version__}" in server.SERVER_INSTRUCTIONS
     assert f"v{fdc_audit_mcp.__version__}" in (server.mcp.instructions or "")

@@ -9,25 +9,24 @@ import re
 import sys
 import tomllib
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from .anti_hallucination import detect_test_framework
 from .models import Severity, logger
 from .safe_exec import (
+    LLM_TRUNCATION_MARKER_RE,
     SAFE_GIT_PREFIX,
+    ast_dotted_name,
     is_confined_regular_file,
     is_test_file,
+    iter_ast_function_scope,
     iter_repo_files,
+    python_module_candidates,
     resolve_confined_path,
+    resolve_relative_py_module,
     run_cmd_safe,
-)
-
-_LLM_TRUNCATION_MARKER_RE = re.compile(
-    r"^\s*(?:#|//|/\*+)\s*\.\.\.\s*"
-    r"(?:existing|rest\s+of|resto\s+del|remaining|omitted|c[oó]digo\s+existente|implementaci[oó]n)",
-    re.IGNORECASE,
 )
 
 _QT_CONTROL_TYPES = frozenset({"QPushButton", "QToolButton", "QAction", "QShortcut"})
@@ -143,27 +142,6 @@ _WEB_EMPTY_FUNC_RE = re.compile(
 )
 
 
-def _iter_function_scope(fn_node: ast.AST) -> Iterator[ast.AST]:
-    """Yield AST nodes in fn_node's own execution scope without descending into nested defs or classes."""
-    yield fn_node
-    stack = list(ast.iter_child_nodes(fn_node))
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            continue
-        yield cur
-        stack.extend(ast.iter_child_nodes(cur))
-
-
-def _dotted_name(node: ast.AST) -> str:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        parent = _dotted_name(node.value)
-        return f"{parent}.{node.attr}" if parent else node.attr
-    return ""
-
-
 def _strip_docstring_stmts(body: list[ast.stmt]) -> list[ast.stmt]:
     if (
         body
@@ -190,43 +168,11 @@ def _is_hollow_body(body: list[ast.stmt]) -> bool:
 
 def _has_decorator(node: ast.FunctionDef | ast.AsyncFunctionDef, names: set[str]) -> bool:
     for dec in node.decorator_list:
-        dname = _dotted_name(dec.func if isinstance(dec, ast.Call) else dec)
+        dname = ast_dotted_name(dec.func if isinstance(dec, ast.Call) else dec)
         short = dname.split(".")[-1] if dname else ""
         if short in names or dname in names:
             return True
     return False
-
-
-def _python_module_candidates(rel_posix: str) -> set[str]:
-    p = Path(rel_posix)
-    if p.suffix.lower() != ".py":
-        return set()
-    parts = list(p.with_suffix("").parts)
-    if parts and parts[-1] == "__init__":
-        parts = parts[:-1]
-    if not parts:
-        return set()
-    cands = {".".join(parts)}
-    if parts[0] == "src" and len(parts) > 1:
-        cands.add(".".join(parts[1:]))
-    return cands
-
-
-def _resolve_relative_module(rel_posix: str, module: str | None, level: int) -> set[str]:
-    p = Path(rel_posix)
-    pkg_parts = list(p.parent.parts)
-    up = max(0, level - 1)
-    if up > len(pkg_parts):
-        return set()
-    base = pkg_parts[: len(pkg_parts) - up]
-    mod_parts = module.split(".") if module else []
-    full = base + mod_parts
-    if not full:
-        return set()
-    cands = {".".join(full)}
-    if full[0] == "src" and len(full) > 1:
-        cands.add(".".join(full[1:]))
-    return cands
 
 
 def _count_required_positional_args(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda, is_method: bool) -> int | None:
@@ -251,13 +197,13 @@ def _function_returns_callable(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bo
         for n in fn.body
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
-    for node in _iter_function_scope(fn):
+    for node in iter_ast_function_scope(fn):
         if isinstance(node, ast.Return) and node.value is not None:
             if isinstance(node.value, ast.Lambda):
                 return True
             if isinstance(node.value, ast.Name) and node.value.id in inner_fn_names:
                 return True
-            if isinstance(node.value, ast.Call) and _dotted_name(node.value.func).split(".")[-1] == "partial":
+            if isinstance(node.value, ast.Call) and ast_dotted_name(node.value.func).split(".")[-1] == "partial":
                 return True
     return False
 
@@ -317,7 +263,7 @@ def _extract_qt_control_target(node: ast.Assign | ast.AnnAssign) -> tuple[str, s
     val = node.value
     if not isinstance(val, ast.Call):
         return None
-    cname = _dotted_name(val.func).split(".")[-1]
+    cname = ast_dotted_name(val.func).split(".")[-1]
     if cname not in _QT_CONTROL_TYPES:
         return None
     target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else (
@@ -344,6 +290,7 @@ def _analyze_python_file_ui_and_truncation(
     lines: list[str],
     tree: ast.Module,
     *,
+    file_class_methods: dict[tuple[str, str], set[str]],
     all_class_methods: dict[str, set[str]],
     all_class_bases: dict[str, list[str]],
     externally_connected_attrs: set[str],
@@ -414,7 +361,11 @@ def _analyze_python_file_ui_and_truncation(
         if cls_name in seen:
             return set()
         seen.add(cls_name)
-        methods = set() if is_root else set(all_class_methods.get(cls_name, set()))
+        if is_root:
+            methods: set[str] = set()
+        else:
+            local_m = file_class_methods.get((rel, cls_name))
+            methods = set(local_m) if local_m is not None else set(all_class_methods.get(cls_name, set()))
         for base in all_class_bases.get(cls_name, []):
             methods |= _resolve_inherited_methods(base, seen, is_root=False)
         return methods
@@ -427,7 +378,7 @@ def _analyze_python_file_ui_and_truncation(
         is_cli_cmd = _has_decorator(fn, {"command"})
         cls_name = enclosing_class.name if enclosing_class else ""
         cls_bases = (
-            {_dotted_name(b).split(".")[-1] for b in enclosing_class.bases}
+            {ast_dotted_name(b).split(".")[-1] for b in enclosing_class.bases}
             if enclosing_class
             else set()
         )
@@ -471,7 +422,7 @@ def _analyze_python_file_ui_and_truncation(
                 tok in ret_ann for tok in ("None", "Any", "object", "NoReturn", "Never", "Generator", "Iterator", "AsyncIterator", "AsyncGenerator")
             )
             if not allows_none_or_special:
-                scope_nodes = list(_iter_function_scope(fn))
+                scope_nodes = list(iter_ast_function_scope(fn))
                 is_generator = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in scope_nodes)
                 has_raise = any(isinstance(n, ast.Raise) for n in scope_nodes)
                 returns_in_scope = [n for n in scope_nodes if isinstance(n, ast.Return)]
@@ -528,7 +479,7 @@ def _analyze_python_file_ui_and_truncation(
                 )
 
         # 4. Broad silent `except:` / `except Exception:` -> `pass`
-        for sub in _iter_function_scope(fn):
+        for sub in iter_ast_function_scope(fn):
             if isinstance(sub, ast.ExceptHandler):
                 is_broad = sub.type is None or (
                     isinstance(sub.type, ast.Name) and sub.type.id in {"Exception", "BaseException"}
@@ -559,7 +510,7 @@ def _analyze_python_file_ui_and_truncation(
 
         # 1. Accidental immediate invocation: btn.clicked.connect(self.save())
         if isinstance(slot_arg, ast.Call):
-            called_name = _dotted_name(slot_arg.func)
+            called_name = ast_dotted_name(slot_arg.func)
             short_called = called_name.split(".")[-1]
             if short_called not in {"partial", "Slot", "pyqtSlot", "wraps"}:
                 target_fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None
@@ -705,7 +656,7 @@ def _analyze_python_file_ui_and_truncation(
                         if seq_val:
                             shortcut_seqs[seq_val].append(sub.lineno)
                 elif isinstance(sub.value, ast.Call):
-                    tk_name = _dotted_name(sub.value.func)
+                    tk_name = ast_dotted_name(sub.value.func)
                     if tk_name in {"Button", "tk.Button", "ttk.Button", "tkinter.Button"}:
                         tgt = sub.targets[0] if isinstance(sub, ast.Assign) and len(sub.targets) == 1 else (
                             sub.target if isinstance(sub, ast.AnnAssign) else None
@@ -721,7 +672,7 @@ def _analyze_python_file_ui_and_truncation(
                                 wired.add(tk_key)
 
             elif isinstance(sub, ast.Return) and sub.value is not None:
-                rname = _dotted_name(sub.value)
+                rname = ast_dotted_name(sub.value)
                 if rname:
                     returned_names.add(rname)
                 for inner in ast.walk(sub.value):
@@ -732,10 +683,10 @@ def _analyze_python_file_ui_and_truncation(
                 _inspect_qt_connect_call(sub, enclosing_class, cls_method_nodes, cls_assigned_attrs)
                 if isinstance(sub.func, ast.Attribute):
                     attr = sub.func.attr
-                    owner_full = _dotted_name(sub.func.value)
+                    owner_full = ast_dotted_name(sub.func.value)
                     if attr == "connect" and isinstance(sub.func.value, ast.Attribute):
                         sig_name = sub.func.value.attr
-                        ctrl_expr = _dotted_name(sub.func.value.value)
+                        ctrl_expr = ast_dotted_name(sub.func.value.value)
                         if ctrl_expr:
                             wired.add(ctrl_expr)
                         if sig_name == "triggered":
@@ -746,7 +697,7 @@ def _analyze_python_file_ui_and_truncation(
                         elif owner_full:
                             wired.add(owner_full)
                     elif attr == "addButton" and sub.args:
-                        arg_name = _dotted_name(sub.args[0])
+                        arg_name = ast_dotted_name(sub.args[0])
                         if arg_name:
                             wired.add(arg_name)
                     elif attr == "setShortcut" and sub.args:
@@ -756,13 +707,13 @@ def _analyze_python_file_ui_and_truncation(
                     elif attr in {"append", "extend"} and sub.args:
                         for arg_node in sub.args:
                             for inner in ast.walk(arg_node):
-                                nm = _dotted_name(inner)
+                                nm = ast_dotted_name(inner)
                                 if nm in controls:
                                     wired.add(nm)
 
             elif isinstance(sub, (ast.List, ast.Tuple, ast.Dict)):
                 for inner in ast.walk(sub):
-                    nm = _dotted_name(inner)
+                    nm = ast_dotted_name(inner)
                     if nm in controls:
                         wired.add(nm)
 
@@ -817,7 +768,7 @@ def _analyze_python_file_ui_and_truncation(
 def _extract_shortcut_literal(node: ast.AST) -> str:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value.strip()
-    if isinstance(node, ast.Call) and _dotted_name(node.func).endswith("QKeySequence") and node.args:
+    if isinstance(node, ast.Call) and ast_dotted_name(node.func).endswith("QKeySequence") and node.args:
         if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
             return node.args[0].value.strip()
     return ""
@@ -913,7 +864,7 @@ def _extract_head_structural_summary(tree: ast.Module) -> dict[str, Any]:
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             stmts = _strip_docstring_stmts(node.body)
-            ast_size = sum(1 for _ in _iter_function_scope(node))
+            ast_size = sum(1 for _ in iter_ast_function_scope(node))
             funcs[node.name] = (len(stmts), _is_hollow_body(node.body) or ast_size <= 3)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             qt = _extract_qt_control_target(node)
@@ -921,7 +872,7 @@ def _extract_head_structural_summary(tree: ast.Module) -> dict[str, Any]:
                 existing_controls.add(qt[0])
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr == "connect" and isinstance(node.func.value, ast.Attribute):
-                ctrl = _dotted_name(node.func.value.value)
+                ctrl = ast_dotted_name(node.func.value.value)
                 if ctrl:
                     connected_controls.add(ctrl)
             elif node.func.attr == "add_parser" and node.args:
@@ -1117,6 +1068,7 @@ def analyze_functional_integrity(
     py_trees: dict[str, tuple[ast.Module, list[str]]] = {}
     module_exports: dict[str, set[str]] = defaultdict(set)
     module_is_dynamic: dict[str, bool] = {}
+    file_class_methods: dict[tuple[str, str], set[str]] = defaultdict(set)
     all_class_methods: dict[str, set[str]] = defaultdict(set)
     all_class_bases: dict[str, list[str]] = defaultdict(list)
     custom_signals: list[dict[str, Any]] = []
@@ -1159,7 +1111,7 @@ def analyze_functional_integrity(
 
         py_trees[rel] = (tree, lines)
         exports, is_dyn = _collect_module_exports(tree)
-        for mod_cand in _python_module_candidates(rel):
+        for mod_cand in python_module_candidates(rel):
             module_exports[mod_cand] |= exports
             module_is_dynamic[mod_cand] = module_is_dynamic.get(mod_cand, False) or is_dyn
             top_pkg = mod_cand.split(".")[0]
@@ -1177,19 +1129,21 @@ def analyze_functional_integrity(
                 if _COMMAND_CONST_RE.match(cname):
                     command_constants.append({"name": cname, "file": rel, "line": stmt.lineno})
                 if isinstance(stmt.value, ast.Call):
-                    cal = _dotted_name(stmt.value.func).split(".")[-1]
+                    cal = ast_dotted_name(stmt.value.func).split(".")[-1]
                     if cal in {"FastAPI", "Flask"}:
                         has_fastapi_or_flask_app = True
                     elif cal in {"APIRouter", "Blueprint"}:
                         routers_defined.append({"var": cname, "stem": fpath.stem, "file": rel, "line": stmt.lineno})
             elif isinstance(stmt, ast.ClassDef):
-                all_class_bases[stmt.name].extend(_dotted_name(b).split(".")[-1] for b in stmt.bases)
+                all_class_bases[stmt.name].extend(ast_dotted_name(b).split(".")[-1] for b in stmt.bases)
                 for item in stmt.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        file_class_methods[(rel, stmt.name)].add(item.name)
                         all_class_methods[stmt.name].add(item.name)
                     elif isinstance(item, ast.Assign) and len(item.targets) == 1 and isinstance(item.targets[0], ast.Name):
-                        if isinstance(item.value, ast.Call) and _dotted_name(item.value.func).split(".")[-1] in {"Signal", "pyqtSignal"}:
+                        if isinstance(item.value, ast.Call) and ast_dotted_name(item.value.func).split(".")[-1] in {"Signal", "pyqtSignal"}:
                             sig_name = item.targets[0].id
+                            file_class_methods[(rel, stmt.name)].add(sig_name)
                             all_class_methods[stmt.name].add(sig_name)
                             custom_signals.append(
                                 {"signal": sig_name, "class": stmt.name, "file": rel, "line": item.lineno}
@@ -1315,7 +1269,7 @@ def analyze_functional_integrity(
             if node.module == "__future__":
                 continue
             if node.level > 0:
-                target_cands = _resolve_relative_module(rel, node.module, node.level)
+                target_cands = resolve_relative_py_module(rel, node.module, node.level)
                 is_internal = True
             elif node.module and node.module.split(".")[0] in local_top_pkgs:
                 target_cands = {node.module}
@@ -1375,7 +1329,7 @@ def analyze_functional_integrity(
 
         if ext not in {".md", ".txt", ".rst", ".adoc", ".json"}:
             for idx, ln in enumerate(lines, 1):
-                if _LLM_TRUNCATION_MARKER_RE.match(ln):
+                if LLM_TRUNCATION_MARKER_RE.match(ln):
                     truncated_or_hollow_functions.append(
                         {
                             "file": rel,
@@ -1393,6 +1347,7 @@ def analyze_functional_integrity(
                 rel,
                 py_lines,
                 tree,
+                file_class_methods=file_class_methods,
                 all_class_methods=all_class_methods,
                 all_class_bases=all_class_bases,
                 externally_connected_attrs=externally_connected_attrs,
@@ -1446,14 +1401,29 @@ def analyze_functional_integrity(
             if rt["file"] not in scoped_rels:
                 continue
             rt_tree, rt_lines = py_trees[rt["file"]]
-            has_routes_on_var = any(
-                isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute)
-                and isinstance(n.func.value, ast.Name)
-                and n.func.value.id == rt["var"]
-                and n.func.attr.lower() in {"get", "post", "put", "patch", "delete", "route", "api_route", "websocket"}
-                for n in ast.walk(rt_tree)
-            )
+            has_routes_on_var = False
+            for n in ast.walk(rt_tree):
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    for dec in n.decorator_list:
+                        if (
+                            isinstance(dec, ast.Call)
+                            and isinstance(dec.func, ast.Attribute)
+                            and isinstance(dec.func.value, ast.Name)
+                            and dec.func.value.id == rt["var"]
+                            and dec.func.attr.lower() in {"get", "post", "put", "patch", "delete", "route", "api_route", "websocket"}
+                        ):
+                            has_routes_on_var = True
+                            break
+                elif (
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and isinstance(n.func.value, ast.Name)
+                    and n.func.value.id == rt["var"]
+                    and n.func.attr in {"add_api_route", "add_url_rule"}
+                ):
+                    has_routes_on_var = True
+                if has_routes_on_var:
+                    break
             if has_routes_on_var and rt["var"] not in mounted_router_tokens and rt["stem"] not in mounted_router_tokens:
                 broken_commands_and_shortcuts.append(
                     {

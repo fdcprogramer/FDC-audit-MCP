@@ -8,14 +8,11 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .safe_exec import iter_repo_files
+from .safe_exec import extract_router_prefixes, iter_repo_files
 
 _BACKEND_ROUTE_RE = re.compile(
     r"@(?P<py_obj>\w+)\.(?P<py_m>get|post|put|patch|delete)\s*\(\s*[\"'](?P<py_p>/[^\"']*)[\"']|"
     r"\b(?P<js_obj>app|router)\.(?P<js_m>get|post|put|patch|delete)\s*\(\s*[\"'](?P<js_p>/[^\"']*)[\"']"
-)
-_ROUTER_PREFIX_RE = re.compile(
-    r"\b(\w+)\s*=\s*(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*[\"'](/[^\"']*)[\"']"
 )
 _JS_STANDARD_CAMEL_BUILTINS = frozenset(
     {
@@ -49,7 +46,6 @@ _JS_STANDARD_CAMEL_BUILTINS = frozenset(
 _FRONTEND_CALL_RE = re.compile(
     r"(?:fetch|axios\.(?:get|post|put|patch|delete)|apiFetch)\s*\(\s*[`\"'](/[^`\"'?#]+)"
 )
-_SNAKE_KEY_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\b")
 _CAMEL_KEY_RE = re.compile(r"\b([a-z][a-z0-9]*[A-Z][a-zA-Z0-9]*)\b")
 _MONEY_FLOAT_RE = re.compile(
     r"\b(price|amount|total|balance|saldo|monto|cost|fee|subtotal|tax)\s*:\s*float\b",
@@ -135,10 +131,7 @@ def analyze_polyglot_and_concurrency(
             except SyntaxError:
                 pass
 
-        router_prefixes: dict[str, str] = {}
-        if is_backend:
-            for rpm in _ROUTER_PREFIX_RE.finditer(text):
-                router_prefixes[rpm.group(1)] = rpm.group(2).rstrip("/")
+        router_prefixes = extract_router_prefixes(text) if is_backend else {}
 
         for idx, line in enumerate(lines, 1):
             if is_backend:

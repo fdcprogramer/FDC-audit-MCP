@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -13,7 +12,7 @@ from .deploy_vps import audit_deploy_and_migrations
 from .ledger import CANONICAL_PILLARS, load_executed_pillars
 from .models import ReportLanguage, Severity, Verdict, logger, utc_now_iso
 from .recon_sbom import scan_architecture_and_entrypoints
-from .safe_exec import SAFE_GIT_PREFIX, clean_rel_posix, run_cmd_safe
+from .safe_exec import clean_rel_posix, git_head_sha, sha256_bytes
 from .security_whitebox import manage_primitives_and_chains
 
 _SEVERITY_RANK = {
@@ -23,11 +22,6 @@ _SEVERITY_RANK = {
     Severity.P3_BAJO.value: 3,
     Severity.INFO.value: 4,
 }
-
-
-def _git_head(repo_root: Path) -> str:
-    res, _ = run_cmd_safe([*SAFE_GIT_PREFIX, "rev-parse", "--verify", "HEAD"], cwd=repo_root, timeout=10)
-    return res["stdout"].strip() if res["ok"] else "no-git"
 
 
 def build_sarif_v210(findings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -51,7 +45,7 @@ def build_sarif_v210(findings: list[dict[str, Any]]) -> dict[str, Any]:
         uri = clean_rel_posix(str(ev.get("file") or "unknown")) or "unknown"
         s_line = max(1, int(ev.get("start_line") or 1))
         e_line = max(s_line, int(ev.get("end_line") or s_line))
-        fingerprint = hashlib.sha256(f"{rule_id}|{uri}|{norm_snippet}".encode()).hexdigest()[:32]
+        fingerprint = sha256_bytes(f"{rule_id}|{uri}|{norm_snippet}".encode())[:32]
         results.append(
             {
                 "ruleId": rule_id,
@@ -142,7 +136,7 @@ def generate_all_deliverables(
     audit_dir.mkdir(parents=True, exist_ok=True)
     proj = project_name or root.name
     now = utc_now_iso()
-    commit = _git_head(root)
+    commit = git_head_sha(root)
     is_en = report_language == "en"
 
     findings = load_findings(audit_dir)

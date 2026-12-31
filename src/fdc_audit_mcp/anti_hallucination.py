@@ -10,6 +10,7 @@ import json
 import math
 import re
 import secrets
+import sys
 import tokenize
 import tomllib
 from collections.abc import Sequence
@@ -829,9 +830,49 @@ _DEPRECATION_RULES: list[dict[str, Any]] = [
         "id": "PY312-UTC-NOW",
         "ecosystem": "python",
         "applies_when": "python>=3.12",
-        "pattern": re.compile(r"\bdatetime\.utcnow\s*\("),
-        "message": "datetime.utcnow() is deprecated in Python 3.12+; use datetime.now(timezone.utc).",
+        "min_python": (3, 12),
+        "pattern": re.compile(r"\bdatetime\.(?:utcnow|utcfromtimestamp)\s*\("),
+        "message": "datetime.utcnow() / datetime.utcfromtimestamp() are deprecated in Python 3.12+; use datetime.now(timezone.utc) / datetime.fromtimestamp(ts, timezone.utc).",
         "doc_url": "https://docs.python.org/3.12/library/datetime.html#datetime.datetime.utcnow",
+    },
+    {
+        "id": "PY312-REMOVED-STDLIB",
+        "ecosystem": "python",
+        "applies_when": "python>=3.12",
+        "min_python": (3, 12),
+        "pattern": re.compile(r"^\s*(?:import\s+(?:imp|distutils|asynchat|asyncore|smtpd)\b|from\s+(?:imp|distutils|asynchat|asyncore|smtpd)(?:\.\w+)*\s+import\b)"),
+        "message": "Standard library module removed in Python 3.12 (imp, distutils, asynchat, asyncore, smtpd).",
+        "doc_url": "https://docs.python.org/3.12/whatsnew/3.12.html#removed",
+    },
+    {
+        "id": "PY312-DEPRECATED-AST-NODES",
+        "ecosystem": "python",
+        "applies_when": "python>=3.12",
+        "min_python": (3, 12),
+        "pattern": re.compile(r"\bast\.(?:Num|Str|Bytes|NameConstant|Ellipsis)\b"),
+        "message": "ast.Num/Str/Bytes/NameConstant/Ellipsis are deprecated in Python 3.12 (removed in 3.14); use ast.Constant.",
+        "doc_url": "https://docs.python.org/3.12/library/ast.html#ast.Num",
+    },
+    {
+        "id": "PY312-TYPING-BYTESTRING",
+        "ecosystem": "python",
+        "applies_when": "python>=3.12",
+        "min_python": (3, 12),
+        "pattern": re.compile(r"\btyping\.ByteString\b|^\s*from\s+typing\s+import\s+[^\n]*\bByteString\b"),
+        "message": "typing.ByteString is deprecated in Python 3.12 (removed in 3.14); use collections.abc.Buffer or bytes | bytearray | memoryview.",
+        "doc_url": "https://docs.python.org/3.12/whatsnew/3.12.html#typing",
+    },
+    {
+        "id": "PY313-PEP594-REMOVED-STDLIB",
+        "ecosystem": "python",
+        "applies_when": "python>=3.13",
+        "min_python": (3, 13),
+        "pattern": re.compile(
+            r"^\s*(?:import\s+(?:cgi|cgitb|crypt|imghdr|mailcap|msilib|nis|nntplib|ossaudiodev|pipes|sndhdr|spwd|sunau|telnetlib|uu|xdrlib)\b|"
+            r"from\s+(?:cgi|cgitb|crypt|imghdr|mailcap|msilib|nis|nntplib|ossaudiodev|pipes|sndhdr|spwd|sunau|telnetlib|uu|xdrlib)(?:\.\w+)*\s+import\b)"
+        ),
+        "message": "PEP 594 dead-battery stdlib module removed in Python 3.13.",
+        "doc_url": "https://docs.python.org/3.13/whatsnew/3.13.html#pep-594-remove-dead-batteries-from-the-standard-library",
     },
     {
         "id": "PYDANTIC-V2-DICT",
@@ -942,6 +983,20 @@ def _spec_allows_min_version(spec: str, min_major_minor: tuple[int, int]) -> boo
     return True
 
 
+def _extract_min_python_minor(spec: str) -> int | None:
+    """Extract the lowest declared Python 3.x minor version from a PEP 440 requires-python specifier."""
+    raw = (spec or "").strip()
+    if not raw or raw == "*":
+        return None
+    clause_rx = re.compile(r"^\s*(===|==|~=|>=)\s*v?3\.(\d+)")
+    minors: list[int] = []
+    for clause in raw.split(","):
+        m = clause_rx.match(clause)
+        if m:
+            minors.append(int(m.group(2)))
+    return min(minors) if minors else None
+
+
 def check_version_docs(repo_root: Path) -> dict[str, Any]:
     """Extract declared framework/language versions from manifests and check version-specific deprecations."""
     root = repo_root.resolve()
@@ -1003,6 +1058,7 @@ def check_version_docs(repo_root: Path) -> dict[str, Any]:
             declared["go"] = m.group(1)
 
     hits: list[dict[str, Any]] = []
+    min_py_minor = _extract_min_python_minor(declared.get("python", ""))
     files, _ = iter_repo_files(repo_root, include_tests=False)
     for fpath in files:
         rel = fpath.relative_to(root).as_posix()
@@ -1012,6 +1068,32 @@ def check_version_docs(repo_root: Path) -> dict[str, Any]:
         except OSError:
             continue
         lines = text.splitlines()
+
+        # Target-version Python syntax fidelity check via official ast.parse(..., feature_version=(3, min_minor))
+        if ext == ".py" and min_py_minor is not None and min_py_minor < sys.version_info.minor:
+            try:
+                ast.parse(text, filename=rel)
+                current_valid = True
+            except SyntaxError:
+                current_valid = False
+            if current_valid:
+                try:
+                    ast.parse(text, filename=rel, feature_version=(3, min_py_minor))
+                except SyntaxError as exc:
+                    err_ln = int(exc.lineno or 1)
+                    hits.append(
+                        {
+                            "rule_id": "PY-TARGET-SYNTAX-INCOMPATIBLE",
+                            "ecosystem": "python",
+                            "declared_version": declared.get("python", ""),
+                            "file": rel,
+                            "line": err_ln,
+                            "excerpt": lines[err_ln - 1].strip()[:140] if 1 <= err_ln <= len(lines) else "",
+                            "message": f"Syntax requires newer Python than declared '{declared.get('python', '')}': {exc.msg}",
+                            "official_doc_url": f"https://docs.python.org/3.{min_py_minor}/whatsnew/",
+                        }
+                    )
+
         py_code_lines = _strip_python_comments_and_strings(text) if ext == ".py" else None
         for idx, line in enumerate(lines, 1):
             scan_line = py_code_lines.get(idx, "") if py_code_lines is not None else line
@@ -1025,8 +1107,8 @@ def check_version_docs(repo_root: Path) -> dict[str, Any]:
                     continue
                 if eco in {"pydantic", "fastapi"} and eco not in declared:
                     continue
-                if rule["id"] == "PY312-UTC-NOW" and "python" in declared:
-                    if not _spec_allows_min_version(declared["python"], (3, 12)):
+                if rule.get("min_python") and "python" in declared:
+                    if not _spec_allows_min_version(declared["python"], rule["min_python"]):
                         continue
                 elif rule["id"] in {"PYDANTIC-V2-DICT", "PYDANTIC-V2-VALIDATOR"}:
                     if not _spec_allows_min_version(declared.get("pydantic", "*"), (2, 0)):

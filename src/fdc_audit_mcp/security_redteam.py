@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import io
 import json
 import re
@@ -28,7 +27,7 @@ from .models import (
     normalize_str_tuple,
     utc_now_iso,
 )
-from .safe_exec import iter_repo_files, strip_ansi_and_truncate
+from .safe_exec import extract_router_prefixes, iter_repo_files, sha256_bytes, strip_ansi_and_truncate
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -38,9 +37,6 @@ _FRONTEND_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte"})
 _ROUTE_RE = re.compile(
     r"@(?P<py_obj>\w+)\.(?P<py_m>get|post|put|patch|delete|websocket)\s*\(\s*[\"'](?P<py_p>/[^\"']*)[\"']|"
     r"\b(?P<js_obj>app|router)\.(?P<js_m>get|post|put|patch|delete|ws)\s*\(\s*[\"'](?P<js_p>/[^\"']*)[\"']"
-)
-_ROUTER_PREFIX_RE = re.compile(
-    r"\b(\w+)\s*=\s*(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*[\"'](/[^\"']*)[\"']"
 )
 _AUTH_GUARD_RE = re.compile(
     r"\b(Depends\(|require_admin|require_auth|get_current_user|login_required|permission_required|verify_jwt|authorize|isAuthenticated)\b",
@@ -418,7 +414,7 @@ def _run_live_redteam_probes(
             receipts.append(rec)
             return None, rec
         body_bytes = resp.content[:65536]
-        body_sha = hashlib.sha256(body_bytes).hexdigest()
+        body_sha = sha256_bytes(body_bytes)
         redacted_body = redact_secrets_in_text(strip_ansi_and_truncate(resp.text, max_chars=400))
         rec = {
             "evidence_id": f"RT-EV-{sent:03d}",
@@ -439,7 +435,7 @@ def _run_live_redteam_probes(
         # 1. Baseline root request to detect SPA 200 OK HTML fallback shells
         root_resp, _ = do_req(client, "GET", "/", role="baseline")
         root_is_html = bool(root_resp is not None and "text/html" in root_resp.headers.get("content-type", "").lower())
-        root_sha = hashlib.sha256(root_resp.content[:65536]).hexdigest() if root_resp is not None else ""
+        root_sha = sha256_bytes(root_resp.content[:65536]) if root_resp is not None else ""
 
         # 2. Sensitive exposure & spec probes (immune to SPA HTML 200 fallbacks)
         for ep_path, kind in (
@@ -637,7 +633,7 @@ def analyze_security_redteam(
 
         # Attack surface harvesting
         if ext in _BACKEND_EXTS:
-            router_prefixes = {m.group(1): m.group(2).rstrip("/") for m in _ROUTER_PREFIX_RE.finditer(text)}
+            router_prefixes = extract_router_prefixes(text)
             if "graphql" in text.lower() and ("Schema(" in text or "GraphQL" in text or "/graphql" in text):
                 graphql_files.append(rel)
             for idx, line in enumerate(lines, 1):

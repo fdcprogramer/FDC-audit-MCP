@@ -240,12 +240,16 @@ def normalize_headers_dict(val: Any) -> Any:
 
 
 class Verdict(StrEnum):
+    """Canonical triple-verdict classification for audit findings."""
+
     CONFIRMADO = "confirmado"
     REQUIERE_VALIDACION = "requiere_validacion"
     RECHAZADO = "rechazado"
 
 
 class UnitStatus(StrEnum):
+    """Coverage-ledger lifecycle status for an audit unit."""
+
     PLANIFICADO = "planificado"
     CANDIDATO = "candidato"
     CUBIERTO = "cubierto"
@@ -254,6 +258,8 @@ class UnitStatus(StrEnum):
 
 
 class Severity(StrEnum):
+    """Canonical severity levels for audit findings."""
+
     P0_CRITICO = "P0_critico"
     P1_ALTO = "P1_alto"
     P2_MEDIO = "P2_medio"
@@ -262,6 +268,8 @@ class Severity(StrEnum):
 
 
 class ToolState(StrEnum):
+    """Execution status of an optional external CLI scanner."""
+
     EXECUTED = "executed"
     AVAILABLE_NOT_INVOKED = "available_not_invoked"
     TOOL_UNAVAILABLE = "tool_unavailable"
@@ -270,6 +278,8 @@ class ToolState(StrEnum):
 
 @dataclass
 class ToolCheckNote:
+    """Audit note recording external scanner availability or native fallback."""
+
     tool: str
     state: str
     note: str
@@ -281,6 +291,8 @@ class ToolCheckNote:
 
 @dataclass
 class EvidenceSpan:
+    """Disk-verified file, line-range, and SHA-256 span backing a finding."""
+
     file: str
     start_line: int
     end_line: int
@@ -294,6 +306,8 @@ class EvidenceSpan:
 
 @dataclass
 class FindingRecord:
+    """Persisted audit finding record validated through the anti-skip gate."""
+
     id: str
     title: str
     domain: str
@@ -334,6 +348,8 @@ class FindingRecord:
 
 @dataclass
 class PrimitiveRecord:
+    """Partial cross-module security weakness used for attack-chain synthesis."""
+
     id: str
     title: str
     file: str

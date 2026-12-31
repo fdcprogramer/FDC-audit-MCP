@@ -203,7 +203,7 @@ def test_02_cyclonedx_v15_purl_sarif_fingerprints_and_multiline_pem_redaction(tm
 
     sarif1 = json.loads(sarif_raw)
     driver = sarif1["runs"][0]["tool"]["driver"]
-    assert driver["semanticVersion"] == "1.2.3"
+    assert driver["semanticVersion"] == "1.2.4"
     res1 = sarif1["runs"][0]["results"][0]
     assert res1["locations"][0]["physicalLocation"]["artifactLocation"]["uriBaseId"] == "%SRCROOT%"
     fp1 = res1["partialFingerprints"]["fdcAuditFindingHash/v1"]

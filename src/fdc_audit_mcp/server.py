@@ -1081,6 +1081,7 @@ def audit_generate_deliverables(
     mime_type="application/json",
 )
 def resource_ledger_summary() -> str:
+    """Return a compact JSON summary of the active coverage ledger."""
     repo_root, active = _resolve_active_context()
     lpath = active / "coverage-ledger.json"
     if not lpath.is_file():
@@ -1138,6 +1139,7 @@ def resource_ledger_summary() -> str:
     mime_type="application/json",
 )
 def resource_findings_open() -> str:
+    """Return a compact JSON list of open findings in the active audit session."""
     repo_root, active = _resolve_active_context()
     if not (active / "findings.json").is_file():
         return json.dumps(

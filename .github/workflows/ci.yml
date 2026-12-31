@@ -9,14 +9,17 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
-  lint-and-test:
+  linux-and-windows:
     name: "${{ matrix.os }} / Python ${{ matrix.python-version }}"
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13"]
 
     steps:
@@ -40,8 +43,41 @@ jobs:
       - name: Run pytest suite
         run: uv run pytest -v
 
+      - name: Self-audit zero-noise gate
+        run: uv run fdc-audit check . --fail-on P0,P1,P2,P3 --json
+
       - name: Build sdist and wheel
         run: uv build
 
       - name: Run environment doctor
         run: uv run fdc-audit doctor
+
+  macos-all-pythons:
+    name: "macos-latest / Python 3.11 + 3.12 + 3.13"
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python 3.11, 3.12, and 3.13
+        run: uv python install 3.11 3.12 3.13
+
+      - name: Test and verify across Python 3.11, 3.12, and 3.13
+        shell: bash
+        run: |
+          set -euo pipefail
+          for py in 3.11 3.12 3.13; do
+            echo "=== macOS / Python ${py} ==="
+            uv sync --extra dev --python "${py}"
+            uv run ruff check .
+            uv run pytest -v
+            uv run fdc-audit check . --fail-on P0,P1,P2,P3 --json
+            uv run fdc-audit doctor
+          done
+          uv build

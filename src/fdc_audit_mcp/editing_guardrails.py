@@ -12,13 +12,16 @@ from typing import Any
 
 from .anti_hallucination import detect_test_framework, load_findings
 from .safe_exec import (
+    LLM_TRUNCATION_MARKER_RE,
     SAFE_GIT_PREFIX,
     SKIP_DIRS,
     is_binary_file,
     is_confined_regular_file,
     is_test_file,
     iter_repo_files,
+    python_module_candidates,
     resolve_confined_path,
+    resolve_relative_py_module,
     run_cmd_safe,
     strip_ansi_and_truncate,
 )
@@ -55,11 +58,6 @@ _VACUOUS_ASSERT_RE = re.compile(
     r"^\s*(?:assert\s+True\b|self\.assertTrue\(\s*True\s*\)|expect\(\s*true\s*\)\.toBe\(\s*true\s*\)|expect\(\s*true\s*\)\.toBeTruthy\(\s*\))"
 )
 _STUB_RE = re.compile(r"\b(raise\s+NotImplementedError|TODO:\s*implement|FIXME:)")
-_LLM_TRUNCATION_MARKER_RE = re.compile(
-    r"^\s*(?:#|//|/\*+)\s*\.\.\.\s*"
-    r"(?:existing|rest\s+of|resto\s+del|remaining|omitted|c[oó]digo\s+existente|implementaci[oó]n)",
-    re.IGNORECASE,
-)
 _DEBUG_ADD_RE = re.compile(r"^\s*(print\s*\(|console\.log\s*\(|debugger\s*;|breakpoint\s*\(|pdb\.set_trace\s*\()")
 _SECRET_ADD_RE = re.compile(
     r"(AKIA[0-9A-Z]{16}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36})"
@@ -85,40 +83,6 @@ def _normalize_route(path: str) -> str:
     cleaned = re.sub(r"\$\{[^}]+\}", ":param", cleaned)
     cleaned = re.sub(r":[A-Za-z_][A-Za-z0-9_]*", ":param", cleaned)
     return cleaned.rstrip("/") or "/"
-
-
-def _python_module_candidates(rel_posix: str) -> set[str]:
-    """Compute dotted Python module paths for a file (supports root and src/ layouts + __init__.py)."""
-    p = Path(rel_posix)
-    if p.suffix.lower() != ".py":
-        return set()
-    parts = list(p.with_suffix("").parts)
-    if parts and parts[-1] == "__init__":
-        parts = parts[:-1]
-    if not parts:
-        return set()
-    cands = {".".join(parts)}
-    if parts[0] == "src" and len(parts) > 1:
-        cands.add(".".join(parts[1:]))
-    return cands
-
-
-def _resolve_relative_py_import(importer_rel: str, module: str | None, level: int) -> set[str]:
-    """Resolve a Python relative import (level >= 1) to candidate dotted module names."""
-    p = Path(importer_rel)
-    pkg_parts = list(p.parent.parts)
-    up = max(0, level - 1)
-    if up > len(pkg_parts):
-        return set()
-    base = pkg_parts[: len(pkg_parts) - up]
-    mod_parts = module.split(".") if module else []
-    full = base + mod_parts
-    if not full:
-        return set()
-    cands = {".".join(full)}
-    if full[0] == "src" and len(full) > 1:
-        cands.add(".".join(full[1:]))
-    return cands
 
 
 def _extract_python_target_structure(tree: ast.Module) -> dict[str, Any]:
@@ -271,7 +235,7 @@ def preflight_edit_impact(
     ext = tpath.suffix.lower()
     text = tpath.read_text(encoding="utf-8", errors="replace")
 
-    target_mod_cands = _python_module_candidates(rel)
+    target_mod_cands = python_module_candidates(rel)
     exported_symbols: list[dict[str, Any]] = []
     schemas_and_models: list[dict[str, Any]] = []
     routes_in_file: list[dict[str, Any]] = []
@@ -303,7 +267,6 @@ def preflight_edit_impact(
 
     sym_rx = re.compile(rf"\b{re.escape(symbol)}\b") if symbol else None
     target_route_norms: set[str] = {_normalize_route(r["path"]) for r in routes_in_file if r.get("path")}
-    parsed_py_cache: dict[str, tuple[str, ast.Module]] = {}
 
     # Pass 1: Structural import graph & direct callers
     for fpath in files:
@@ -323,7 +286,6 @@ def preflight_edit_impact(
         if fext == ".py" and ext == ".py":
             try:
                 ftree = ast.parse(ftext, filename=frel)
-                parsed_py_cache[frel] = (ftext, ftree)
             except SyntaxError:
                 ftree = None
             if ftree is not None:
@@ -335,7 +297,7 @@ def preflight_edit_impact(
                                 syms_used.append(alias.asname or alias.name)
                     elif isinstance(node, ast.ImportFrom):
                         resolved = (
-                            _resolve_relative_py_import(frel, node.module, node.level)
+                            resolve_relative_py_module(frel, node.module, node.level)
                             if node.level > 0
                             else ({node.module} if node.module else set())
                         )
@@ -515,7 +477,7 @@ def _scan_added_line(
         violations.append(
             {"kind": "new_stub_or_not_implemented", "file": cur_file, "line_excerpt": strip_ansi_and_truncate(body.strip(), 120)}
         )
-    if _LLM_TRUNCATION_MARKER_RE.match(body):
+    if LLM_TRUNCATION_MARKER_RE.match(body):
         violations.append(
             {"kind": "llm_code_truncation_marker", "file": cur_file, "line_excerpt": strip_ansi_and_truncate(body.strip(), 120)}
         )

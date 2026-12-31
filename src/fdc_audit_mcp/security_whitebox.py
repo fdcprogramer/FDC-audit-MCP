@@ -26,6 +26,7 @@ from .safe_exec import (
     SAFE_GIT_PREFIX,
     SKIP_DIRS,
     check_optional_tool_availability,
+    extract_router_prefixes,
     is_confined_regular_file,
     iter_repo_files,
     parse_gomod_requires,
@@ -139,7 +140,7 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 _AUTH_MARKERS = re.compile(r"\b(Depends\(|require_admin|require_auth|get_current_user|login_required|permission_required|verify_jwt|authorize|@auth)\b", re.I)
-_ROUTE_DEF_RE = re.compile(r"@\w+\.(get|post|put|patch|delete)\s*\(\s*[\"'](/[^\"']*)[\"']")
+_ROUTE_DEF_RE = re.compile(r"@(\w+)\.(get|post|put|patch|delete)\s*\(\s*[\"'](/[^\"']*)[\"']")
 
 
 def _shannon_entropy(s: str) -> float:
@@ -578,6 +579,7 @@ def analyze_security_whitebox(
             except SyntaxError as exc:
                 logger.debug("Skipping AST security scan on %s due to SyntaxError: %s", rel, exc)
 
+        router_prefixes = extract_router_prefixes(text) if ext == ".py" else {}
         for idx, line in enumerate(lines, 1):
             for rule in _DOMAIN_RULES:
                 if ext == ".py" and rule.get("skip_python_regex"):
@@ -621,7 +623,9 @@ def analyze_security_whitebox(
 
             rm = _ROUTE_DEF_RE.search(line)
             if rm:
-                method, rpath = rm.group(1).upper(), rm.group(2)
+                obj_name, method, raw_rpath = rm.group(1), rm.group(2).upper(), rm.group(3)
+                rprefix = router_prefixes.get(obj_name, "")
+                rpath = f"{rprefix}{raw_rpath}" if rprefix and not raw_rpath.startswith(rprefix) else raw_rpath
                 parts = [p for p in rpath.split("/") if p]
                 prefix = "/" + "/".join(parts[:2]) if len(parts) >= 2 else "/" + (parts[0] if parts else "")
                 handler_window = "\n".join(lines[max(0, idx - 2) : min(len(lines), idx + 25)])

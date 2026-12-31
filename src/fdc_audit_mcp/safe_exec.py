@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import os
 import platform
@@ -9,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -188,6 +189,83 @@ _TEST_FILE_SUFFIXES = (
 
 _LEADING_DOTSLASH_RE = re.compile(r"^(?:\./)+")
 
+LLM_TRUNCATION_MARKER_RE = re.compile(
+    r"^\s*(?:#|//|/\*+)\s*\.\.\.\s*"
+    r"(?:existing|rest\s+of|resto\s+del|remaining|omitted|c[oó]digo\s+existente|implementaci[oó]n)",
+    re.IGNORECASE,
+)
+
+ROUTER_PREFIX_RE = re.compile(
+    r"\b(\w+)\s*=\s*(?:APIRouter|Blueprint)\s*\([^)]*(?:prefix|url_prefix)\s*=\s*[\"'](/[^\"']*)[\"']"
+)
+
+
+def extract_router_prefixes(text: str) -> dict[str, str]:
+    """Extract FastAPI APIRouter / Flask Blueprint variable -> URL prefix mappings from source text."""
+    return {m.group(1): m.group(2).rstrip("/") for m in ROUTER_PREFIX_RE.finditer(text)}
+
+
+def ast_dotted_name(node: ast.AST) -> str:
+    """Resolve an AST Name/Attribute chain into a dotted identifier string."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = ast_dotted_name(node.value)
+        return f"{parent}.{node.attr}" if parent else node.attr
+    return ""
+
+
+def iter_ast_function_scope(fn_node: ast.AST) -> Iterator[ast.AST]:
+    """Yield AST nodes in fn_node's own execution scope without descending into nested defs, classes, or lambdas."""
+    yield fn_node
+    stack = list(ast.iter_child_nodes(fn_node))
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        yield cur
+        stack.extend(ast.iter_child_nodes(cur))
+
+
+def python_module_candidates(rel_posix: str) -> set[str]:
+    """Compute dotted Python module paths for a relative file path (supporting root, src/ layouts, and __init__.py)."""
+    p = Path(rel_posix)
+    if p.suffix.lower() != ".py":
+        return set()
+    parts = list(p.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    if not parts:
+        return set()
+    cands = {".".join(parts)}
+    if parts[0] == "src" and len(parts) > 1:
+        cands.add(".".join(parts[1:]))
+    return cands
+
+
+def resolve_relative_py_module(importer_rel: str, module: str | None, level: int) -> set[str]:
+    """Resolve a Python relative import (level >= 1) to candidate dotted module names."""
+    p = Path(importer_rel)
+    pkg_parts = list(p.parent.parts)
+    up = max(0, level - 1)
+    if up > len(pkg_parts):
+        return set()
+    base = pkg_parts[: len(pkg_parts) - up]
+    mod_parts = module.split(".") if module else []
+    full = base + mod_parts
+    if not full:
+        return set()
+    cands = {".".join(full)}
+    if full[0] == "src" and len(full) > 1:
+        cands.add(".".join(full[1:]))
+    return cands
+
+
+def git_head_sha(repo_root: Path) -> str:
+    """Return the current Git HEAD commit SHA or 'no-git' when unavailable."""
+    res, _ = run_cmd_safe([*SAFE_GIT_PREFIX, "rev-parse", "--verify", "HEAD"], cwd=repo_root, timeout=10)
+    return res["stdout"].strip() if res["ok"] else "no-git"
+
 
 def clean_rel_posix(rel_path: str) -> str:
     """Normalize a relative path to POSIX slashes while preserving hidden dot-files/dirs like .github or .env."""
@@ -315,15 +393,15 @@ def parse_gomod_requires(text: str) -> list[tuple[str, str]]:
 
 
 def resolve_audit_dir(repo_root: Path, audit_dir: str = ".fdc-audit") -> Path:
-    """Resolve audit_dir: absolute paths are honored as-is (rejecting null bytes/symlinks); relative paths are confined inside repo_root."""
+    """Resolve audit_dir: absolute paths honor OS root aliases (e.g. macOS /tmp -> /private/tmp) while rejecting leaf symlinks; relative paths stay confined inside repo_root."""
     raw = (audit_dir or ".fdc-audit").strip() or ".fdc-audit"
     if "\x00" in raw:
         raise ValueError("Invalid null byte in audit_dir.")
     p = Path(raw)
     if p.is_absolute():
-        if p.is_symlink() or any(parent.is_symlink() for parent in p.parents):
+        if p.is_symlink():
             raise ValueError(f"audit_dir cannot be a symlink: {audit_dir}")
-        return p.resolve()
+        return p.resolve() if p.exists() else (p.parent.resolve() / p.name)
     root = repo_root.resolve()
     cur = root
     for part in Path(raw.replace("\\", "/")).parts:
