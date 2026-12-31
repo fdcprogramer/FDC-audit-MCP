@@ -349,56 +349,61 @@ def test_05_redteam_scope_gate_and_live_http_probing_against_local_ephemeral_ser
         def log_message(self, *_args: Any) -> None:
             return
 
+        def _drain_request_body(self) -> None:
+            try:
+                content_len = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                content_len = 0
+            if content_len > 0:
+                _ = self.rfile.read(content_len)
+
         def _cors(self) -> None:
             origin = self.headers.get("Origin")
             if origin:
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Access-Control-Allow-Credentials", "true")
 
+        def _send_bytes(self, code: int, content_type: str, body: bytes, *, cors: bool = False) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            if cors:
+                self._cors()
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+            self.wfile.flush()
+
         def do_GET(self) -> None:
+            self._drain_request_body()
             if self.path == "/.env":
                 body = b"DATABASE_URL=postgres://user:pass@localhost/db\nSECRET_KEY=demo123\n"
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain")
-                self._cors()
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "text/plain", body, cors=True)
                 return
             if self.path == "/.git/HEAD":
                 # SPA HTML 200 fallback -> must NOT be reported as exposed .git/HEAD!
                 body = b"<!doctype html><html><body>SPA Index</body></html>"
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html")
-                self._cors()
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "text/html", body, cors=True)
                 return
             if self.path == "/api/admin/secret":
                 # BOLA: returns identical privileged data for both low-priv and high-priv tokens
                 body = json.dumps({"admin_secret_records": [1, 2, 3], "tenant": "all"}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "application/json", body)
                 return
-            self.send_response(404)
-            self._cors()
-            self.end_headers()
+            self._send_bytes(404, "text/plain", b"", cors=True)
 
         def do_POST(self) -> None:
+            self._drain_request_body()
             if self.path == "/graphql":
                 body = json.dumps({"data": {"__schema": {"types": [{"name": "Query"}]}}}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_bytes(200, "application/json", body)
                 return
-            self.send_response(404)
-            self.end_headers()
+            self._send_bytes(404, "text/plain", b"")
 
         def do_TRACE(self) -> None:
-            self.send_response(405)
-            self.end_headers()
+            self._drain_request_body()
+            self._send_bytes(405, "text/plain", b"")
 
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = httpd.server_address[1]
